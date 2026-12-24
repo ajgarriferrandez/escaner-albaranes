@@ -1,6 +1,6 @@
 // Escáner de documentos con la cámara del navegador.
 // Uso: const foto = await escanear(contenedor);  → { blob, ancho, alto } o null si se cancela
-import { createCornerEditor } from './scanic.js';
+import { editarEsquinas } from './esquinas.js';
 import { detectarRapido, detectarPreciso, enderezar } from './deteccion.js';
 import { preparar, pintar } from './resaltar.js';
 import { revisarCalidad } from './calidad.js';
@@ -90,7 +90,7 @@ export function escanear(contenedor, opciones = {}) {
     dejarRevision();
     fase = 'camara';
     const mio = turno;
-    if (editor) { editor.destroy(); editor = null; }
+    if (editor) { editor.quitar(); editor = null; }
     vista.querySelector('.esc-final')?.remove();
     hostEditor.hidden = true;
     error.hidden = true;
@@ -124,8 +124,19 @@ export function escanear(contenedor, opciones = {}) {
     if (mio !== turno) return;
     disparo.disabled = false;
 
-    ponerControles(flujo.getVideoTracks()[0], derecha);
+    prepararControles(mio, flujo.getVideoTracks()[0], derecha);
     vigilar(mio, disparo);
+  }
+
+  // Chrome en Android tarda un poco en decir qué permite la cámara: se le vuelve a preguntar.
+  async function prepararControles(mio, pista, derecha) {
+    for (const espera of [0, 300, 700, 1500]) {
+      await new Promise((r) => setTimeout(r, espera));
+      if (mio !== turno) return;
+      const c = pista.getCapabilities?.() || {};
+      if (c.zoom || c.torch || c.exposureCompensation) break;
+    }
+    ponerControles(pista, derecha);
   }
 
   // Cada móvil y navegador permite unos ajustes distintos: solo se muestran los que funcionan.
@@ -145,7 +156,7 @@ export function escanear(contenedor, opciones = {}) {
       const c = puede[clave];
       if (!c || !(c.max > c.min)) return;
       controles.append(deslizador(texto, {
-        min: c.min, max: Math.min(c.max, tope), step: c.step, valor: ajustes[clave] ?? actual[clave] ?? c.min,
+        min: c.min, max: Math.min(c.max, tope), step: c.step, valor: ajustes[clave] ?? actual[clave] ?? Math.max(c.min, 0),
       }, (v) => mover(clave, v)));
     };
     rango('zoom', 'Zoom', 5);
@@ -188,9 +199,10 @@ export function escanear(contenedor, opciones = {}) {
   // Busca el albarán en el vídeo y dibuja su contorno.
   async function vigilar(mio, disparo) {
     const mini = document.createElement('canvas');
-    let suave = null, fallos = 0;
+    let suave = null, fallos = 0, quieto = 0;
     decir('Enfoca el albarán completo');
     while (mio === turno) {
+      const inicio = performance.now();
       const { videoWidth: w, videoHeight: h } = video;
       if (w && !document.hidden) {
         const k = 640 / Math.max(w, h);
@@ -201,18 +213,30 @@ export function escanear(contenedor, opciones = {}) {
         if (mio !== turno) return;
         if (q) {
           fallos = 0;
-          const lejos = !suave || LADOS.some((l) => Math.hypot(q[l].x - suave[l].x, q[l].y - suave[l].y) > 60);
-          suave = lejos ? q : Object.fromEntries(LADOS.map((l) => [l, {
-            x: suave[l].x + (q[l].x - suave[l].x) * 0.5,
-            y: suave[l].y + (q[l].y - suave[l].y) * 0.5,
+          const salto = suave ? Math.max(...LADOS.map((l) => Math.hypot(q[l].x - suave[l].x, q[l].y - suave[l].y))) : Infinity;
+          // Quieto se suaviza el temblor; en movimiento se sigue al papel sin retraso.
+          const peso = Math.max(0.35, Math.min(1, salto / 14));
+          suave = !suave ? q : Object.fromEntries(LADOS.map((l) => [l, {
+            x: suave[l].x + (q[l].x - suave[l].x) * peso,
+            y: suave[l].y + (q[l].y - suave[l].y) * peso,
           }]));
-        } else if (++fallos > 3) suave = null;
+          quieto = salto < 12 ? quieto + 1 : 0;
+        } else if (++fallos > 3) { suave = null; quieto = 0; }
         pintarMarco(suave, mini.width, mini.height);
-        disparo.classList.toggle('listo', !!suave);
-        decir(suave ? 'Albarán detectado. Haz la foto' : 'Enfoca el albarán completo');
+        disparo.classList.toggle('listo', quieto > 1);
+        const parte = suave ? ocupa(suave, mini.width, mini.height) : 0;
+        decir(!suave ? 'Enfoca el albarán completo'
+          : parte < 0.75 ? 'Acércate más para que se lea mejor'
+            : quieto > 1 ? 'Albarán detectado. Haz la foto' : 'Mantén el móvil quieto');
       }
-      await new Promise((r) => setTimeout(r, 60));
+      await new Promise((r) => setTimeout(r, Math.max(10, 60 - (performance.now() - inicio))));
     }
+  }
+
+  // Parte de la imagen que llena el papel, a lo ancho o a lo alto.
+  function ocupa(q, w, h) {
+    const xs = LADOS.map((l) => q[l].x), ys = LADOS.map((l) => q[l].y);
+    return Math.max((Math.max(...xs) - Math.min(...xs)) / w, (Math.max(...ys) - Math.min(...ys)) / h);
   }
 
   function limpiarMarco() { marco.width = marco.width; }
@@ -295,18 +319,11 @@ export function escanear(contenedor, opciones = {}) {
     video.hidden = marco.hidden = true;
     vista.querySelector('.esc-final')?.remove();
     hostEditor.hidden = false;
-    if (editor) editor.destroy();
-    editor = createCornerEditor({
-      container: hostEditor,
-      image: foto,
-      corners: esquinas || undefined,
-      toolbar: { enabled: false },
-      magnifier: { enabled: true, size: 120, zoom: 2 },
-      theme: { accent: COLOR },
-    });
+    if (editor) editor.quitar();
+    editor = editarEsquinas({ contenedor: hostEditor, foto, esquinas, color: COLOR });
     decir(detectado ? 'Ajusta las esquinas si hace falta' : 'No se ven bien los bordes. Coloca tú las esquinas');
     const seguir = boton('Recortar', async () => {
-      const q = editor.getCorners();
+      const q = editor.leer();
       seguir.disabled = true;
       decir('Recortando y resaltando el texto…');
       await new Promise((r) => setTimeout(r, 30)); // deja que se vea el aviso
@@ -329,7 +346,7 @@ export function escanear(contenedor, opciones = {}) {
     const problema = revisarCalidad(recorte);
     dejarRevision();
     fase = 'final';
-    if (editor) { editor.destroy(); editor = null; }
+    if (editor) { editor.quitar(); editor = null; }
     hostEditor.hidden = true;
     let documento;
     const ampliacion = ampliable(vista);
@@ -346,7 +363,7 @@ export function escanear(contenedor, opciones = {}) {
       nivel.hidden = modo === 'original';
     };
     const modos = Object.assign(document.createElement('div'), { className: 'esc-modos' });
-    for (const [modo, texto] of [['original', 'Original'], ['color', 'Color'], ['grises', 'Blanco y negro']]) {
+    for (const [modo, texto] of [['original', 'Original'], ['color', 'Color'], ['grises', 'Grises']]) {
       const b = boton(texto, () => { estado.modo = modo; refrescar(); });
       b.dataset.modo = modo;
       modos.append(b);
@@ -416,7 +433,7 @@ export function escanear(contenedor, opciones = {}) {
     parar();
     dejarRevision();
     document.removeEventListener('visibilitychange', alVolver);
-    if (editor) editor.destroy();
+    if (editor) editor.quitar();
     contenedor.replaceChildren();
     terminar(valor);
   }
