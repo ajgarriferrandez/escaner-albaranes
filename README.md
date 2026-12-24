@@ -2,7 +2,7 @@
 
 Google Apps Script no permite usar la cámara dentro de sus páginas. Por eso el escáner es una página aparte, en GitHub Pages. Tu app de GAS la abre en otra pestaña y recibe la foto ya recortada.
 
-- `docs/`: el escáner (cámara, detección de bordes, ajuste de esquinas y perspectiva).
+- `docs/`: el escáner (cámara, detección de bordes, ajuste de esquinas, perspectiva y resaltado del texto).
 - `gas/`: los tres archivos que se copian en Apps Script.
 
 Las fotos pasan directamente del escáner a tu app dentro del navegador. No se suben a GitHub.

@@ -20,3 +20,10 @@ html,body{margin:0;height:100%;background:#101214;color:#fff;font:16px/1.4 syste
 :is(.esc-barra,.esc-error) button.disparo{width:76px;height:76px;min-width:76px;padding:0;border-radius:50%;background:#fff;border:6px solid #101214;box-shadow:0 0 0 4px #fff}
 :is(.esc-barra,.esc-error) button.disparo.listo{background:#ffd23f;box-shadow:0 0 0 4px #ffd23f}
 .esc .hueco{min-width:84px}
+.esc-controles{padding:4px 16px 0}
+.esc-controles label{display:flex;align-items:center;gap:14px;min-height:44px}
+.esc-controles input{flex:1;min-width:0;height:32px;margin:0;accent-color:#ffd23f}
+.esc-modos{display:flex;gap:8px;padding-top:6px}
+.esc-modos button{flex:1;font:inherit;font-size:15px;color:#fff;background:#2b3036;border:0;border-radius:10px;min-height:44px;padding:0 6px}
+.esc-modos button[aria-pressed=true]{background:#fff;color:#17191b;font-weight:600}
+.esc-foco{position:absolute;width:72px;height:72px;margin:-36px 0 0 -36px;border:2px solid #ffd23f;border-radius:50%;pointer-events:none}

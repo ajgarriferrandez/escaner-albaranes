@@ -2,6 +2,7 @@
 // Uso: const foto = await escanear(contenedor);  → { blob, ancho, alto } o null si se cancela
 import { createCornerEditor } from './scanic.js';
 import { detectarRapido, detectarPreciso, enderezar } from './deteccion.js';
+import { preparar, pintar } from './resaltar.js';
 
 const LADOS = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 const COLOR = '#ffd23f';
@@ -28,13 +29,15 @@ export function escanear(contenedor, opciones = {}) {
         <div class="esc-editor" hidden></div>
         <div class="esc-error" hidden><p></p><button class="principal">Reintentar</button></div>
       </div>
+      <div class="esc-controles"></div>
       <div class="esc-barra"></div>
     </div>`;
   const $ = (s) => contenedor.querySelector(s);
   const aviso = $('.esc-aviso'), vista = $('.esc-vista'), video = $('video'), marco = $('.esc-marco');
-  const hostEditor = $('.esc-editor'), error = $('.esc-error'), barra = $('.esc-barra');
+  const hostEditor = $('.esc-editor'), error = $('.esc-error'), barra = $('.esc-barra'), controles = $('.esc-controles');
 
   let flujo = null, turno = 0, fase = 'camara', editor = null, terminar;
+  const ajustes = {}; // zoom, brillo y luz elegidos a mano; se mantienen al repetir la foto
   const resultado = new Promise((r) => { terminar = r; });
 
   const decir = (t) => { if (aviso.textContent !== t) aviso.textContent = t; };
@@ -45,6 +48,14 @@ export function escanear(contenedor, opciones = {}) {
     b.textContent = texto;
     b.onclick = accion;
     return b;
+  };
+  const deslizador = (texto, { min, max, step, valor }, alMover) => {
+    const l = document.createElement('label');
+    const i = Object.assign(document.createElement('input'), { type: 'range', min, max, step: step || 'any' });
+    i.value = valor;
+    i.oninput = () => alMover(Number(i.value));
+    l.append(texto, i);
+    return l;
   };
   const hueco = () => Object.assign(document.createElement('span'), { className: 'hueco' });
 
@@ -59,6 +70,7 @@ export function escanear(contenedor, opciones = {}) {
   function mostrarError(e) {
     parar();
     limpiarMarco();
+    controles.replaceChildren();
     video.hidden = true;
     error.hidden = false;
     error.querySelector('p').textContent = ERRORES[e.name] || `No se ha podido abrir la cámara (${e.name || 'error'}: ${e.message}).`;
@@ -76,6 +88,7 @@ export function escanear(contenedor, opciones = {}) {
     error.hidden = true;
     video.hidden = marco.hidden = false;
     limpiarMarco();
+    controles.replaceChildren();
     decir('Abriendo la cámara…');
 
     const disparo = boton('', capturar, 'disparo');
@@ -103,20 +116,65 @@ export function escanear(contenedor, opciones = {}) {
     if (mio !== turno) return;
     disparo.disabled = false;
 
-    const pista = flujo.getVideoTracks()[0];
-    if (pista.getCapabilities?.().torch) {
-      let encendida = false;
-      const luz = boton('Luz', async () => {
-        encendida = !encendida;
-        try {
-          await pista.applyConstraints({ advanced: [{ torch: encendida }] });
-          luz.setAttribute('aria-pressed', String(encendida));
-          luz.classList.toggle('principal', encendida);
-        } catch { luz.disabled = true; }
-      });
+    ponerControles(flujo.getVideoTracks()[0], derecha);
+    vigilar(mio, disparo);
+  }
+
+  // Cada móvil y navegador permite unos ajustes distintos: solo se muestran los que funcionan.
+  function ponerControles(pista, derecha) {
+    const puede = pista.getCapabilities?.() || {}, actual = pista.getSettings?.() || {};
+    // Todo va en un único bloque porque cada llamada sustituye a la anterior.
+    const aplicar = (extra) => pista.applyConstraints({ advanced: [{ ...ajustes, ...extra }] });
+    let pendiente = false, ocupado = false;
+    const mover = async (clave, valor) => {
+      ajustes[clave] = valor;
+      if (ocupado) { pendiente = true; return; }
+      ocupado = true;
+      do { pendiente = false; await aplicar().catch(() => {}); } while (pendiente);
+      ocupado = false;
+    };
+    const rango = (clave, texto, tope = Infinity) => {
+      const c = puede[clave];
+      if (!c || !(c.max > c.min)) return;
+      controles.append(deslizador(texto, {
+        min: c.min, max: Math.min(c.max, tope), step: c.step, valor: ajustes[clave] ?? actual[clave] ?? c.min,
+      }, (v) => mover(clave, v)));
+    };
+    rango('zoom', 'Zoom', 5);
+    rango('exposureCompensation', 'Brillo');
+
+    if (puede.torch) {
+      const luz = boton('Luz', () => { mover('torch', !ajustes.torch); marcar(); });
+      const marcar = () => {
+        luz.setAttribute('aria-pressed', String(!!ajustes.torch));
+        luz.classList.toggle('principal', !!ajustes.torch);
+      };
+      marcar();
       derecha.replaceWith(luz);
     }
-    vigilar(mio, disparo);
+    if (Object.keys(ajustes).length) aplicar().catch(() => {});
+
+    const modos = puede.focusMode || [];
+    vista.onclick = !modos.includes('single-shot') ? null : async (e) => {
+      if (fase !== 'camara' || !flujo) return;
+      const r = video.getBoundingClientRect();
+      const k = Math.min(r.width / video.videoWidth, r.height / video.videoHeight);
+      const x = (e.clientX - r.left - r.width / 2) / (video.videoWidth * k) + 0.5;
+      const y = (e.clientY - r.top - r.height / 2) / (video.videoHeight * k) + 0.5;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      vista.querySelector('.esc-foco')?.remove();
+      const foco = Object.assign(document.createElement('div'), { className: 'esc-foco' });
+      foco.style.left = `${e.clientX - r.left}px`;
+      foco.style.top = `${e.clientY - r.top}px`;
+      vista.append(foco);
+      await aplicar({ focusMode: 'single-shot', pointsOfInterest: [{ x, y }] }).catch(() => {});
+      setTimeout(() => {
+        foco.remove();
+        if (modos.includes('continuous') && pista.readyState === 'live' && !vista.querySelector('.esc-foco')) {
+          aplicar({ focusMode: 'continuous' }).catch(() => {});
+        }
+      }, 4000);
+    };
   }
 
   // Busca el albarán en el vídeo y dibuja su contorno.
@@ -177,6 +235,8 @@ export function escanear(contenedor, opciones = {}) {
     foto.getContext('2d').drawImage(video, 0, 0);
     parar();
     const mio = turno;
+    vista.querySelector('.esc-foco')?.remove();
+    controles.replaceChildren();
     barra.replaceChildren();
     decir('Buscando los bordes…');
     const esquinas = await detectarPreciso(foto).catch(() => null);
@@ -185,6 +245,7 @@ export function escanear(contenedor, opciones = {}) {
 
   function editar(foto, esquinas, detectado) {
     fase = 'esquinas';
+    controles.replaceChildren();
     video.hidden = marco.hidden = true;
     vista.querySelector('.esc-final')?.remove();
     hostEditor.hidden = false;
@@ -201,7 +262,8 @@ export function escanear(contenedor, opciones = {}) {
     const seguir = boton('Recortar', async () => {
       const q = editor.getCorners();
       seguir.disabled = true;
-      decir('Recortando…');
+      decir('Recortando y resaltando el texto…');
+      await new Promise((r) => setTimeout(r, 30)); // deja que se vea el aviso
       try {
         revisar(foto, q, await enderezar(foto, q));
       } catch {
@@ -213,16 +275,41 @@ export function escanear(contenedor, opciones = {}) {
   }
 
   // ---------- Resultado ----------
-  function revisar(foto, esquinas, documento) {
+  function revisar(foto, esquinas, recorte, vistaPrevia = { modo: 'color', contraste: 0 }) {
+    // Se prepara antes de cambiar de pantalla: si falla, se sigue en la de esquinas.
+    const datos = preparar(recorte);
     fase = 'final';
     if (editor) { editor.destroy(); editor = null; }
     hostEditor.hidden = true;
-    vista.querySelector('.esc-final')?.remove();
-    documento.classList.add('esc-final');
-    vista.append(documento);
+    let documento;
+
+    const refrescar = () => {
+      const { modo, contraste } = vistaPrevia;
+      documento = modo === 'original' ? recorte : pintar(datos, { contraste, grises: modo === 'grises' });
+      vista.querySelector('.esc-final')?.remove();
+      documento.classList.add('esc-final');
+      vista.append(documento);
+      for (const b of modos.children) b.setAttribute('aria-pressed', String(b.dataset.modo === modo));
+      nivel.hidden = modo === 'original';
+    };
+    const modos = Object.assign(document.createElement('div'), { className: 'esc-modos' });
+    for (const [modo, texto] of [['original', 'Original'], ['color', 'Color'], ['grises', 'Blanco y negro']]) {
+      const b = boton(texto, () => { vistaPrevia.modo = modo; refrescar(); });
+      b.dataset.modo = modo;
+      modos.append(b);
+    }
+    let espera = 0;
+    const nivel = deslizador('Contraste', { min: -1, max: 1, step: 0.1, valor: vistaPrevia.contraste }, (v) => {
+      vistaPrevia.contraste = v;
+      cancelAnimationFrame(espera);
+      espera = requestAnimationFrame(refrescar);
+    });
+    controles.replaceChildren(nivel, modos);
+    refrescar();
     decir('Comprueba que se lee bien');
+
     const usar = boton(textoFinal, async () => {
-      const botones = [...barra.children];
+      const botones = [...barra.children, ...controles.querySelectorAll('button,input')];
       botones.forEach((b) => { b.disabled = true; });
       try {
         const blob = await new Promise((r) => documento.toBlob(r, 'image/jpeg', calidad));
@@ -237,7 +324,7 @@ export function escanear(contenedor, opciones = {}) {
     }, 'principal');
     barra.replaceChildren(
       boton('Esquinas', () => editar(foto, esquinas, true)),
-      boton('Girar', () => revisar(foto, esquinas, girar(documento))),
+      boton('Girar', () => revisar(foto, esquinas, girar(recorte), vistaPrevia)),
       usar,
     );
   }
