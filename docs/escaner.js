@@ -17,11 +17,15 @@ const ERRORES = {
 };
 
 /**
+ * Escanea una página.
+ * preferencias guarda los ajustes elegidos a mano; pasando el mismo objeto se conservan entre páginas.
  * @param {HTMLElement} contenedor
- * @param {{calidad?: number, textoFinal?: string, alAceptar?: (foto) => Promise<void>}} [opciones]
+ * @param {{calidad?: number, textoCancelar?: string, preferencias?: object}} [opciones]
  */
 export function escanear(contenedor, opciones = {}) {
-  const { calidad = 0.9, textoFinal = 'Usar foto', alAceptar } = opciones;
+  const { calidad = 0.9, textoCancelar = 'Cancelar', preferencias = {} } = opciones;
+  const ajustes = (preferencias.camara ??= {}); // zoom, brillo y luz
+  const aspecto = (preferencias.aspecto ??= { modo: 'color', contraste: 0 });
 
   contenedor.innerHTML = `
     <div class="esc">
@@ -41,7 +45,6 @@ export function escanear(contenedor, opciones = {}) {
 
   let flujo = null, turno = 0, fase = 'camara', editor = null, terminar;
   let alLimpiar = () => {}; // retira los gestos de ampliar
-  const ajustes = {}; // zoom, brillo y luz elegidos a mano; se mantienen al repetir la foto
   const resultado = new Promise((r) => { terminar = r; });
 
   const decir = (t) => { if (aviso.textContent !== t) aviso.textContent = t; };
@@ -79,7 +82,7 @@ export function escanear(contenedor, opciones = {}) {
     error.hidden = false;
     error.querySelector('p').textContent = ERRORES[e.name] || `No se ha podido abrir la cámara (${e.name || 'error'}: ${e.message}).`;
     decir('');
-    barra.replaceChildren(boton('Cancelar', () => salir(null)));
+    barra.replaceChildren(boton(textoCancelar, () => salir(null)));
   }
 
   async function abrirCamara() {
@@ -100,7 +103,7 @@ export function escanear(contenedor, opciones = {}) {
     disparo.setAttribute('aria-label', 'Hacer la foto');
     disparo.disabled = true;
     const derecha = hueco();
-    barra.replaceChildren(boton('Cancelar', () => salir(null)), disparo, derecha);
+    barra.replaceChildren(boton(textoCancelar, () => salir(null)), disparo, derecha);
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -249,7 +252,7 @@ export function escanear(contenedor, opciones = {}) {
     const actual = turno;
     decir('Buscando los bordes…');
     const esquinas = await detectarPreciso(foto).catch(() => null);
-    if (actual === turno) editar(foto, esquinas, !!esquinas, { giros: 0, modo: 'color', contraste: 0 });
+    if (actual === turno) editar(foto, esquinas, !!esquinas, { giros: 0, ...aspecto });
   }
 
   // Foto del sensor, con más detalle que el vídeo. No existe en todos los navegadores.
@@ -359,17 +362,17 @@ export function escanear(contenedor, opciones = {}) {
     aviso.classList.toggle('esc-alerta', !!problema);
     decir(problema || 'Comprueba que se lee bien. Amplía con dos dedos');
 
-    const usar = boton(textoFinal, async () => {
+    const usar = boton('Usar foto', async () => {
       const botones = [...barra.children, ...controles.querySelectorAll('button,input')];
       botones.forEach((b) => { b.disabled = true; });
       try {
         const blob = await new Promise((r) => documento.toBlob(r, 'image/jpeg', calidad));
         if (!blob) throw new Error('no se ha podido crear la imagen');
-        const salida = { blob, ancho: documento.width, alto: documento.height };
-        if (alAceptar) await alAceptar(salida, decir);
-        salir(salida);
+        aspecto.modo = estado.modo;
+        aspecto.contraste = estado.contraste;
+        salir({ blob, ancho: documento.width, alto: documento.height });
       } catch (e) {
-        decir(`No se ha podido entregar la foto: ${e.message}`);
+        decir(`No se ha podido guardar la foto: ${e.message}`);
         botones.forEach((b) => { b.disabled = false; });
       }
     }, 'principal');

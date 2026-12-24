@@ -1,8 +1,11 @@
 <script>
 /**
- * Abre el escáner en otra pestaña y espera la foto.
+ * Abre el escáner en otra pestaña y espera el albarán.
  * Hay que llamarlo directamente desde un clic, o el navegador bloquea la pestaña.
- *   const foto = await Escaner.escanear(url);  → { blob, base64, mime, ancho, alto } o null si se cancela
+ *   const albaran = await Escaner.escanear(url);  // null si se cancela
+ *   albaran.pdf        Blob con todas las páginas
+ *   albaran.pdfBase64  el mismo PDF, para enviarlo con google.script.run
+ *   albaran.paginas    [{ blob, ancho, alto }], las imágenes sueltas
  */
 const Escaner = (() => {
   const CANAL = 'escaner-albaranes';
@@ -29,12 +32,13 @@ const Escaner = (() => {
         if (d.tipo === 'listo') return responder('abrir');
         if (d.id !== id) return;
         if (d.tipo === 'cancelado') return fin(bien, null);
-        if (d.tipo === 'foto') {
+        if (d.tipo === 'albaran') {
           clearInterval(vigia);
           responder('recibido');
-          const blob = new Blob([d.bytes], { type: d.mime });
+          const pdf = new Blob([d.pdf], { type: 'application/pdf' });
+          const paginas = d.paginas.map((p) => ({ blob: new Blob([p.bytes], { type: p.mime }), ancho: p.ancho, alto: p.alto }));
           try {
-            fin(bien, { blob, base64: await aBase64(blob), mime: d.mime, ancho: d.ancho, alto: d.alto });
+            fin(bien, { pdf, pdfBase64: await aBase64(pdf), paginas });
           } catch (err) { fin(mal, err); }
         }
       }
@@ -57,6 +61,6 @@ const Escaner = (() => {
     });
   }
 
-  return { escanear };
+  return { escanear, aBase64 };
 })();
 </script>

@@ -1,12 +1,15 @@
-// Página del escáner. Abierta desde una app de GAS, le devuelve la foto;
-// abierta directamente, permite probar la cámara y guardar el resultado.
+// Página del escáner: reúne las páginas de un albarán y crea el PDF.
+// Abierta desde una app de GAS se lo devuelve; abierta directamente, permite guardarlo o compartirlo.
 import { escanear } from './escaner.js';
+import { crearPdf } from './pdf.js';
 
 const CANAL = 'escaner-albaranes';
-// Solo se entrega la foto a páginas de Google Apps Script.
+// Solo se entregan albaranes a páginas de Google Apps Script.
 const ORIGEN_GAS = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/;
 
 const raiz = document.getElementById('escaner');
+
+// ---------- Conexión con la app ----------
 const app = window.opener;
 let destino = null, id = null, acuse = null;
 
@@ -28,50 +31,136 @@ if (app) {
 
 const enviar = (datos, transferir) => app.postMessage({ canal: CANAL, id, ...datos }, destino, transferir);
 
-async function esperarConexion() {
+async function hayConexion() {
   for (let i = 0; app && !destino && i < 20; i++) await new Promise((r) => setTimeout(r, 100));
+  return !!destino;
 }
 
-async function entregar(foto, decir) {
-  await esperarConexion();
-  if (!destino) return;
-  decir('Enviando…');
-  const bytes = await foto.blob.arrayBuffer();
+async function entregar(pdf) {
+  const datos = {
+    tipo: 'albaran',
+    pdf: await pdf.arrayBuffer(),
+    paginas: await Promise.all(paginas.map(async (p) => ({
+      bytes: await p.blob.arrayBuffer(), mime: p.blob.type, ancho: p.ancho, alto: p.alto,
+    }))),
+  };
   await new Promise((bien, mal) => {
-    const limite = setTimeout(() => mal(new Error('la aplicación no responde. ¿Sigue abierta su pestaña?')), 10000);
+    const limite = setTimeout(() => mal(new Error('la aplicación no responde')), 10000);
     acuse = () => { clearTimeout(limite); bien(); };
-    enviar({ tipo: 'foto', bytes, mime: foto.blob.type, ancho: foto.ancho, alto: foto.alto }, [bytes]);
+    enviar(datos, [datos.pdf, ...datos.paginas.map((p) => p.bytes)]);
   });
 }
 
-function pantallaFinal(foto) {
-  const url = foto && URL.createObjectURL(foto.blob);
-  raiz.innerHTML = `<div class="esc"><div class="esc-aviso"></div><div class="esc-vista"></div><div class="esc-barra"></div></div>`;
-  const barra = raiz.querySelector('.esc-barra');
-  const otra = document.createElement('button');
-  otra.textContent = foto ? 'Otra foto' : 'Abrir el escáner';
-  otra.onclick = () => { if (url) URL.revokeObjectURL(url); empezar(); };
-  raiz.querySelector('.esc-aviso').textContent = foto
-    ? `Foto de ${foto.ancho} × ${foto.alto} píxeles, ${Math.round(foto.blob.size / 1024)} KB`
-    : 'Escáner cerrado';
-  barra.append(otra);
-  if (foto) {
-    const img = Object.assign(new Image(), { src: url, className: 'esc-final', alt: 'Albarán recortado' });
-    raiz.querySelector('.esc-vista').append(img);
-    const guardar = Object.assign(document.createElement('button'), { textContent: 'Guardar', className: 'principal' });
-    guardar.onclick = () => Object.assign(document.createElement('a'), { href: url, download: 'albaran.jpg' }).click();
-    barra.append(guardar);
+// ---------- Páginas del albarán ----------
+const preferencias = {};
+let paginas = [];
+
+addEventListener('beforeunload', (e) => { if (paginas.length) e.preventDefault(); });
+
+const crear = (etiqueta, propiedades = {}, ...hijos) => {
+  const e = Object.assign(document.createElement(etiqueta), propiedades);
+  e.append(...hijos);
+  return e;
+};
+const boton = (texto, onclick, className = '') => crear('button', { type: 'button', textContent: texto, onclick, className });
+
+function pantalla(texto, contenido, ...botones) {
+  const aviso = crear('div', { className: 'esc-aviso', textContent: texto });
+  aviso.setAttribute('role', 'status');
+  const barra = crear('div', { className: 'esc-barra' }, ...botones);
+  raiz.replaceChildren(crear('div', { className: 'esc' }, aviso, contenido, barra));
+  return { aviso, barra };
+}
+
+async function anadir() {
+  const foto = await escanear(raiz, { textoCancelar: paginas.length ? 'Volver' : 'Cancelar', preferencias });
+  if (foto) paginas.push({ ...foto, url: URL.createObjectURL(foto.blob) });
+  if (paginas.length) lista();
+  else cancelar();
+}
+
+function lista() {
+  const fichas = paginas.map((p, i) => {
+    const antes = boton('Antes', () => {
+      [paginas[i - 1], paginas[i]] = [paginas[i], paginas[i - 1]];
+      lista();
+    });
+    antes.disabled = i === 0;
+    antes.setAttribute('aria-label', `Poner antes la página ${i + 1}`);
+    const borrar = boton('Borrar', () => {
+      if (borrar.dataset.seguro) {
+        URL.revokeObjectURL(p.url);
+        paginas.splice(i, 1);
+        if (paginas.length) lista(); else anadir();
+      } else {
+        borrar.dataset.seguro = '1';
+        borrar.textContent = '¿Seguro?';
+        borrar.className = 'principal';
+      }
+    });
+    borrar.setAttribute('aria-label', `Borrar la página ${i + 1}`);
+    return crear('li', {}, crear('img', { src: p.url, alt: `Página ${i + 1}` }), crear('span', { textContent: `Página ${i + 1}` }),
+      crear('div', {}, antes, borrar));
+  });
+  const n = paginas.length;
+  const terminar = boton('Terminar', finalizar, 'principal');
+  pantalla(n === 1 ? 'Albarán de 1 página' : `Albarán de ${n} páginas`,
+    crear('ol', { className: 'esc-lista' }, ...fichas), boton('Añadir página', anadir), terminar);
+}
+
+async function finalizar() {
+  const { aviso, barra } = pantalla('Creando el PDF…', crear('div', { className: 'esc-vista' }));
+  let pdf;
+  try {
+    pdf = await crearPdf(paginas);
+  } catch (e) {
+    aviso.textContent = `No se ha podido crear el PDF: ${e.message}`;
+    barra.append(boton('Volver', lista));
+    return;
   }
+  if (await hayConexion()) {
+    aviso.textContent = 'Enviando a la aplicación…';
+    try {
+      await entregar(pdf);
+      vaciar();
+      window.close();
+      pantalla('Enviado. Ya puedes volver a la pestaña de la aplicación.', crear('div', { className: 'esc-vista' }));
+      return;
+    } catch { /* se ofrece guardarlo a mano */ }
+  }
+  guardarAMano(pdf);
 }
 
-async function empezar() {
-  const foto = await escanear(raiz, { alAceptar: entregar });
-  if (!foto) await esperarConexion();
-  if (destino) {
-    if (!foto) enviar({ tipo: 'cancelado' });
+// Salida cuando no hay app que lo reciba: guardar o compartir el PDF desde el móvil.
+function guardarAMano(pdf) {
+  const d = new Date(), dos = (v) => String(v).padStart(2, '0');
+  const nombre = `Albaran ${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())} ${dos(d.getHours())}${dos(d.getMinutes())}.pdf`;
+  const archivo = new File([pdf], nombre, { type: 'application/pdf' });
+  const url = URL.createObjectURL(pdf);
+  const acciones = [boton('Volver', () => { URL.revokeObjectURL(url); lista(); })];
+  if (navigator.canShare?.({ files: [archivo] })) {
+    acciones.push(boton('Compartir', () => navigator.share({ files: [archivo] }).catch(() => {})));
+  }
+  acciones.push(boton('Guardar', () => crear('a', { href: url, download: nombre }).click(), 'principal'));
+  const n = paginas.length;
+  const texto = crear('div', { className: 'esc-texto' },
+    crear('p', { textContent: `${n} ${n === 1 ? 'página' : 'páginas'}, ${Math.max(1, Math.round(pdf.size / 1024))} KB` }),
+    ...(app ? [crear('p', { textContent: 'La aplicación no ha contestado. Guarda el PDF en el móvil y súbelo desde ella.' })] : []),
+    boton('Empezar otro albarán', () => { URL.revokeObjectURL(url); vaciar(); anadir(); }));
+  pantalla('PDF listo', texto, ...acciones);
+}
+
+function vaciar() {
+  paginas.forEach((p) => URL.revokeObjectURL(p.url));
+  paginas = [];
+}
+
+async function cancelar() {
+  if (await hayConexion()) {
+    enviar({ tipo: 'cancelado' });
     window.close();
-    raiz.innerHTML = '<div class="esc"><div class="esc-aviso">Listo. Ya puedes volver a la pestaña de la aplicación.</div></div>';
-  } else pantallaFinal(foto);
+  }
+  pantalla('Escáner cerrado', crear('div', { className: 'esc-vista' }), boton('Abrir el escáner', anadir, 'principal'));
 }
 
-empezar();
+anadir();

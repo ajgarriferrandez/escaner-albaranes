@@ -8,39 +8,69 @@ body{margin:0;padding:20px;font:16px/1.5 system-ui,sans-serif;color:#17191b;back
 h1{font-size:24px;margin:0 0 16px}
 button{font:inherit;font-weight:600;width:100%;min-height:52px;border:0;border-radius:10px;background:#ffd23f;color:#17191b}
 button:disabled{opacity:.5}
-img{display:block;max-width:100%;margin-top:16px;border:1px solid #ccc}
+.subir{display:block;padding:12px 0;text-align:center;text-decoration:underline;cursor:pointer}
+.subir input{position:absolute;opacity:0;width:1px;height:1px}
+.subir:focus-within{outline:2px solid #17191b}
+#paginas{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px}
+#paginas img{width:100%;border:1px solid #ccc}
 </style>
 </head>
 <body>
 <h1>Albaranes</h1>
 <button id="escanear">Escanear albarán</button>
+<label class="subir">Subir un PDF ya guardado<input type="file" id="archivo" accept="application/pdf"></label>
 <p id="estado" role="status"></p>
-<img id="foto" alt="Albarán escaneado" hidden>
+<p><a id="enlace" target="_blank" rel="noopener" hidden>Abrir el PDF en Drive</a></p>
+<div id="paginas"></div>
 
 <?!= incluir('EscanerCliente'); ?>
 <script>
 const ESCANER_URL = <?!= JSON.stringify(escanerUrl) ?>;
-const boton = document.getElementById('escanear');
-const estado = document.getElementById('estado');
-const imagen = document.getElementById('foto');
+const $ = (id) => document.getElementById(id);
+const decir = (t) => { $('estado').textContent = t; };
 
-boton.onclick = async () => {
-  estado.textContent = 'Escáner abierto en otra pestaña';
+$('escanear').onclick = async () => {
+  decir('Escáner abierto en otra pestaña');
   try {
-    const foto = await Escaner.escanear(ESCANER_URL);
-    if (!foto) { estado.textContent = 'Escaneo cancelado'; return; }
-    URL.revokeObjectURL(imagen.src);
-    imagen.src = URL.createObjectURL(foto.blob);
-    imagen.hidden = false;
-    estado.textContent = 'Enviando a Apps Script…';
-    google.script.run
-      .withSuccessHandler((r) => { estado.textContent = `Recibido en Apps Script: ${r.ancho} × ${r.alto} píxeles, ${r.kb} KB`; })
-      .withFailureHandler((e) => { estado.textContent = 'Error en Apps Script: ' + e.message; })
-      .recibirAlbaran({ base64: foto.base64, mime: foto.mime, ancho: foto.ancho, alto: foto.alto });
-  } catch (e) {
-    estado.textContent = e.message;
-  }
+    const albaran = await Escaner.escanear(ESCANER_URL);
+    if (!albaran) { decir('No ha llegado ningún albarán. Si lo guardaste en el móvil, súbelo aquí.'); return; }
+    mostrar(albaran.paginas);
+    guardar(albaran.pdfBase64);
+  } catch (e) { decir(e.message); }
 };
+
+$('archivo').onchange = async (e) => {
+  const archivo = e.target.files[0];
+  e.target.value = '';
+  if (!archivo) return;
+  mostrar([]);
+  try { guardar(await Escaner.aBase64(archivo)); } catch (err) { decir(err.message); }
+};
+
+function mostrar(paginas) {
+  for (const img of $('paginas').children) URL.revokeObjectURL(img.src);
+  $('paginas').replaceChildren(...paginas.map((p, i) => Object.assign(new Image(), {
+    src: URL.createObjectURL(p.blob), alt: 'Página ' + (i + 1),
+  })));
+}
+
+function guardar(pdfBase64) {
+  decir('Guardando en Drive…');
+  $('enlace').hidden = true;
+  $('escanear').disabled = true;
+  google.script.run
+    .withSuccessHandler((r) => {
+      $('escanear').disabled = false;
+      decir('Guardado: ' + r.nombre);
+      $('enlace').href = r.url;
+      $('enlace').hidden = false;
+    })
+    .withFailureHandler((e) => {
+      $('escanear').disabled = false;
+      decir('No se ha podido guardar en Drive: ' + e.message);
+    })
+    .guardarAlbaran(pdfBase64);
+}
 </script>
 </body>
 </html>
