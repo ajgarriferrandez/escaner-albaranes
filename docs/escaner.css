@@ -27,3 +27,5 @@ html,body{margin:0;height:100%;background:#101214;color:#fff;font:16px/1.4 syste
 .esc-modos button{flex:1;font:inherit;font-size:15px;color:#fff;background:#2b3036;border:0;border-radius:10px;min-height:44px;padding:0 6px}
 .esc-modos button[aria-pressed=true]{background:#fff;color:#17191b;font-weight:600}
 .esc-foco{position:absolute;width:72px;height:72px;margin:-36px 0 0 -36px;border:2px solid #ffd23f;border-radius:50%;pointer-events:none}
+.esc-alerta{background:#ffd23f;color:#17191b;font-weight:600}
+@media(max-width:440px){.esc-barra{gap:8px}.esc-barra:has(> :nth-child(4)) button{min-width:0;padding:0 10px;font-size:15px}}

@@ -3,9 +3,12 @@
 import { createCornerEditor } from './scanic.js';
 import { detectarRapido, detectarPreciso, enderezar } from './deteccion.js';
 import { preparar, pintar } from './resaltar.js';
+import { revisarCalidad } from './calidad.js';
+import { ampliable } from './ampliar.js';
 
 const LADOS = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 const COLOR = '#ffd23f';
+const LADO_MAXIMO = 4000; // píxeles; más no aporta detalle y agota la memoria de algunos móviles
 
 const ERRORES = {
   NotAllowedError: 'El navegador no tiene permiso para usar la cámara. Actívalo en los ajustes del sitio (el icono junto a la dirección) y pulsa Reintentar.',
@@ -37,6 +40,7 @@ export function escanear(contenedor, opciones = {}) {
   const hostEditor = $('.esc-editor'), error = $('.esc-error'), barra = $('.esc-barra'), controles = $('.esc-controles');
 
   let flujo = null, turno = 0, fase = 'camara', editor = null, terminar;
+  let alLimpiar = () => {}; // retira los gestos de ampliar
   const ajustes = {}; // zoom, brillo y luz elegidos a mano; se mantienen al repetir la foto
   const resultado = new Promise((r) => { terminar = r; });
 
@@ -80,6 +84,7 @@ export function escanear(contenedor, opciones = {}) {
 
   async function abrirCamara() {
     parar();
+    dejarRevision();
     fase = 'camara';
     const mio = turno;
     if (editor) { editor.destroy(); editor = null; }
@@ -228,22 +233,60 @@ export function escanear(contenedor, opciones = {}) {
 
   // ---------- Foto y esquinas ----------
   async function capturar() {
-    const foto = document.createElement('canvas');
-    foto.width = video.videoWidth;
-    foto.height = video.videoHeight;
-    if (!foto.width) return;
-    foto.getContext('2d').drawImage(video, 0, 0);
-    parar();
-    const mio = turno;
+    if (!video.videoWidth) return;
+    fase = 'foto';
+    const mio = ++turno; // detiene la búsqueda en el vídeo
     vista.querySelector('.esc-foco')?.remove();
     controles.replaceChildren();
     barra.replaceChildren();
+    limpiarMarco();
+    decir('Haciendo la foto. No muevas el móvil…');
+    const fotograma = aLienzo(video, video.videoWidth, video.videoHeight);
+    video.pause();
+    const foto = (await fotoFija(fotograma).catch(() => null)) || fotograma;
+    if (mio !== turno) return;
+    parar();
+    const actual = turno;
     decir('Buscando los bordes…');
     const esquinas = await detectarPreciso(foto).catch(() => null);
-    if (mio === turno) editar(foto, esquinas, !!esquinas);
+    if (actual === turno) editar(foto, esquinas, !!esquinas, { giros: 0, modo: 'color', contraste: 0 });
   }
 
-  function editar(foto, esquinas, detectado) {
+  // Foto del sensor, con más detalle que el vídeo. No existe en todos los navegadores.
+  async function fotoFija(fotograma) {
+    // Con la luz encendida el flash puede apagarla a mitad de foto: se usa el vídeo.
+    if (!window.ImageCapture || ajustes.torch) return null;
+    const captura = new ImageCapture(flujo.getVideoTracks()[0]);
+    const plazo = (promesa, ms) => Promise.race([promesa, new Promise((_, mal) => setTimeout(() => mal(new Error('plazo')), ms))]);
+    const puede = await plazo(captura.getPhotoCapabilities(), 1500);
+    const pedido = {};
+    if (puede.imageWidth?.max && puede.imageHeight?.max) {
+      const k = Math.min(1, LADO_MAXIMO / Math.max(puede.imageWidth.max, puede.imageHeight.max));
+      pedido.imageWidth = Math.round(puede.imageWidth.max * k);
+      pedido.imageHeight = Math.round(puede.imageHeight.max * k);
+    }
+    if (puede.fillLightMode?.includes('off')) pedido.fillLightMode = 'off';
+    const mapa = await createImageBitmap(await plazo(captura.takePhoto(pedido), 5000));
+    const k = Math.min(1, LADO_MAXIMO / Math.max(mapa.width, mapa.height));
+    const ancho = Math.round(mapa.width * k), alto = Math.round(mapa.height * k);
+    // Solo compensa si trae bastante más detalle, y no si viene girada respecto a lo que se veía.
+    const mejora = ancho * alto > fotograma.width * fotograma.height * 1.2;
+    const mismaPosicion = ancho > alto === fotograma.width > fotograma.height;
+    const lienzo = mejora && mismaPosicion ? aLienzo(mapa, ancho, alto) : null;
+    mapa.close();
+    return lienzo;
+  }
+
+  function aLienzo(imagen, ancho, alto) {
+    const c = document.createElement('canvas');
+    c.width = ancho;
+    c.height = alto;
+    c.getContext('2d').drawImage(imagen, 0, 0, ancho, alto);
+    return c;
+  }
+
+  function editar(foto, esquinas, detectado, estado) {
+    dejarRevision();
     fase = 'esquinas';
     controles.replaceChildren();
     video.hidden = marco.hidden = true;
@@ -265,7 +308,7 @@ export function escanear(contenedor, opciones = {}) {
       decir('Recortando y resaltando el texto…');
       await new Promise((r) => setTimeout(r, 30)); // deja que se vea el aviso
       try {
-        revisar(foto, q, await enderezar(foto, q));
+        revisar(foto, q, await enderezar(foto, q), estado);
       } catch {
         seguir.disabled = false;
         decir('Con esas esquinas no se puede recortar. Muévelas un poco');
@@ -275,38 +318,46 @@ export function escanear(contenedor, opciones = {}) {
   }
 
   // ---------- Resultado ----------
-  function revisar(foto, esquinas, recorte, vistaPrevia = { modo: 'color', contraste: 0 }) {
+  function revisar(foto, esquinas, recorteBase, estado) {
+    let recorte = recorteBase;
+    for (let i = 0; i < estado.giros; i++) recorte = girar(recorte);
     // Se prepara antes de cambiar de pantalla: si falla, se sigue en la de esquinas.
     const datos = preparar(recorte);
+    const problema = revisarCalidad(recorte);
+    dejarRevision();
     fase = 'final';
     if (editor) { editor.destroy(); editor = null; }
     hostEditor.hidden = true;
     let documento;
+    const ampliacion = ampliable(vista);
+    alLimpiar = ampliacion.quitar;
 
     const refrescar = () => {
-      const { modo, contraste } = vistaPrevia;
+      const { modo, contraste } = estado;
       documento = modo === 'original' ? recorte : pintar(datos, { contraste, grises: modo === 'grises' });
       vista.querySelector('.esc-final')?.remove();
       documento.classList.add('esc-final');
       vista.append(documento);
+      ampliacion.aplicar(documento);
       for (const b of modos.children) b.setAttribute('aria-pressed', String(b.dataset.modo === modo));
       nivel.hidden = modo === 'original';
     };
     const modos = Object.assign(document.createElement('div'), { className: 'esc-modos' });
     for (const [modo, texto] of [['original', 'Original'], ['color', 'Color'], ['grises', 'Blanco y negro']]) {
-      const b = boton(texto, () => { vistaPrevia.modo = modo; refrescar(); });
+      const b = boton(texto, () => { estado.modo = modo; refrescar(); });
       b.dataset.modo = modo;
       modos.append(b);
     }
     let espera = 0;
-    const nivel = deslizador('Contraste', { min: -1, max: 1, step: 0.1, valor: vistaPrevia.contraste }, (v) => {
-      vistaPrevia.contraste = v;
+    const nivel = deslizador('Contraste', { min: -1, max: 1, step: 0.1, valor: estado.contraste }, (v) => {
+      estado.contraste = v;
       cancelAnimationFrame(espera);
       espera = requestAnimationFrame(refrescar);
     });
     controles.replaceChildren(nivel, modos);
     refrescar();
-    decir('Comprueba que se lee bien');
+    aviso.classList.toggle('esc-alerta', !!problema);
+    decir(problema || 'Comprueba que se lee bien. Amplía con dos dedos');
 
     const usar = boton(textoFinal, async () => {
       const botones = [...barra.children, ...controles.querySelectorAll('button,input')];
@@ -323,10 +374,20 @@ export function escanear(contenedor, opciones = {}) {
       }
     }, 'principal');
     barra.replaceChildren(
-      boton('Esquinas', () => editar(foto, esquinas, true)),
-      boton('Girar', () => revisar(foto, esquinas, girar(recorte), vistaPrevia)),
+      boton('Repetir', abrirCamara),
+      boton('Esquinas', () => editar(foto, esquinas, true, estado)),
+      boton('Girar', () => {
+        estado.giros = (estado.giros + 1) % 4;
+        revisar(foto, esquinas, recorteBase, estado);
+      }),
       usar,
     );
+  }
+
+  function dejarRevision() {
+    alLimpiar();
+    alLimpiar = () => {};
+    aviso.classList.remove('esc-alerta');
   }
 
   function girar(c) {
@@ -350,6 +411,7 @@ export function escanear(contenedor, opciones = {}) {
 
   function salir(valor) {
     parar();
+    dejarRevision();
     document.removeEventListener('visibilitychange', alVolver);
     if (editor) editor.destroy();
     contenedor.replaceChildren();
