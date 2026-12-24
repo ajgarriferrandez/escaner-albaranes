@@ -1,0 +1,62 @@
+<script>
+/**
+ * Abre el escáner en otra pestaña y espera la foto.
+ * Hay que llamarlo directamente desde un clic, o el navegador bloquea la pestaña.
+ *   const foto = await Escaner.escanear(url);  → { blob, base64, mime, ancho, alto } o null si se cancela
+ */
+const Escaner = (() => {
+  const CANAL = 'escaner-albaranes';
+  let anterior = null;
+
+  function escanear(url) {
+    if (anterior) anterior();
+    const origen = new URL(url).origin;
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2);
+
+    return new Promise((bien, mal) => {
+      let ventana = null, vigia = null;
+      const fin = (accion, valor) => {
+        removeEventListener('message', escuchar);
+        clearInterval(vigia);
+        anterior = null;
+        accion(valor);
+      };
+      const responder = (tipo) => ventana.postMessage({ canal: CANAL, tipo, id }, origen);
+
+      async function escuchar(e) {
+        if (e.origin !== origen || e.source !== ventana || !e.data || e.data.canal !== CANAL) return;
+        const d = e.data;
+        if (d.tipo === 'listo') return responder('abrir');
+        if (d.id !== id) return;
+        if (d.tipo === 'cancelado') return fin(bien, null);
+        if (d.tipo === 'foto') {
+          clearInterval(vigia);
+          responder('recibido');
+          const blob = new Blob([d.bytes], { type: d.mime });
+          try {
+            fin(bien, { blob, base64: await aBase64(blob), mime: d.mime, ancho: d.ancho, alto: d.alto });
+          } catch (err) { fin(mal, err); }
+        }
+      }
+
+      addEventListener('message', escuchar);
+      ventana = window.open(url, '_blank');
+      if (!ventana) return fin(mal, new Error('El navegador ha bloqueado la pestaña del escáner. Permite las ventanas emergentes.'));
+      anterior = () => fin(bien, null);
+      // Si se cierra la pestaña a mano, cuenta como cancelado.
+      vigia = setInterval(() => { if (ventana.closed) fin(bien, null); }, 1000);
+    });
+  }
+
+  function aBase64(blob) {
+    return new Promise((bien, mal) => {
+      const l = new FileReader();
+      l.onload = () => bien(l.result.split(',')[1]);
+      l.onerror = () => mal(l.error);
+      l.readAsDataURL(blob);
+    });
+  }
+
+  return { escanear };
+})();
+</script>

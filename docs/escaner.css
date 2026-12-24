@@ -1,0 +1,22 @@
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#101214;color:#fff;font:16px/1.4 system-ui,sans-serif;overscroll-behavior:none}
+.esc{position:fixed;inset:0;display:flex;flex-direction:column;background:#101214;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  user-select:none;-webkit-user-select:none}
+.esc [hidden]{display:none!important}
+.esc-aviso{padding:12px 16px;text-align:center;min-height:46px}
+.esc-vista{position:relative;flex:1;min-height:0;overflow:hidden}
+.esc-vista video,.esc-vista .esc-marco{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.esc-marco{pointer-events:none}
+.esc-editor{position:absolute;inset:0;touch-action:none}
+.esc-final{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:8px}
+.esc-error{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+.esc-error p{margin:0;max-width:34em}
+.esc-barra{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;min-height:104px}
+:is(.esc-barra,.esc-error) button{font:inherit;color:#fff;background:#2b3036;border:0;border-radius:10px;min-height:48px;min-width:84px;padding:0 16px}
+:is(.esc-barra,.esc-error) button.principal{background:#ffd23f;color:#17191b;font-weight:600}
+:is(.esc-barra,.esc-error) button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+:is(.esc-barra,.esc-error) button:disabled{opacity:.45}
+:is(.esc-barra,.esc-error) button.disparo{width:76px;height:76px;min-width:76px;padding:0;border-radius:50%;background:#fff;border:6px solid #101214;box-shadow:0 0 0 4px #fff}
+:is(.esc-barra,.esc-error) button.disparo.listo{background:#ffd23f;box-shadow:0 0 0 4px #ffd23f}
+.esc .hueco{min-width:84px}
