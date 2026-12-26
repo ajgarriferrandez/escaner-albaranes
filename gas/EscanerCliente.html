@@ -20,20 +20,21 @@ const Escaner = (() => {
       let ventana = null, vigia = null;
       const fin = (accion, valor) => {
         removeEventListener('message', escuchar);
-        clearInterval(vigia);
+        clearTimeout(vigia); // vale también para el intervalo
         anterior = null;
         accion(valor);
       };
-      const responder = (tipo) => ventana.postMessage({ canal: CANAL, tipo, id }, origen);
+      const responder = (tipo) => { if (!ventana.closed) ventana.postMessage({ canal: CANAL, tipo, id }, origen); };
 
       async function escuchar(e) {
-        if (e.origin !== origen || e.source !== ventana || !e.data || e.data.canal !== CANAL) return;
+        // Si la pestaña del escáner ya se ha cerrado, el navegador deja e.source vacío.
+        if (e.origin !== origen || (e.source && e.source !== ventana) || !e.data || e.data.canal !== CANAL) return;
         const d = e.data;
         if (d.tipo === 'listo') return responder('abrir');
         if (d.id !== id) return;
         if (d.tipo === 'cancelado') return fin(bien, null);
         if (d.tipo === 'albaran') {
-          clearInterval(vigia);
+          clearTimeout(vigia);
           responder('recibido');
           const pdf = new Blob([d.pdf], { type: 'application/pdf' });
           const paginas = d.paginas.map((p) => ({ blob: new Blob([p.bytes], { type: p.mime }), ancho: p.ancho, alto: p.alto }));
@@ -47,8 +48,12 @@ const Escaner = (() => {
       ventana = window.open(url, '_blank');
       if (!ventana) return fin(mal, new Error('El navegador ha bloqueado la pestaña del escáner. Permite las ventanas emergentes.'));
       anterior = () => fin(bien, null);
-      // Si se cierra la pestaña a mano, cuenta como cancelado.
-      vigia = setInterval(() => { if (ventana.closed) fin(bien, null); }, 1000);
+      // Si se cierra la pestaña a mano, cuenta como cancelado. Se espera un poco: en el móvil el albarán puede estar aún en camino.
+      vigia = setInterval(() => {
+        if (!ventana.closed) return;
+        clearInterval(vigia);
+        vigia = setTimeout(() => fin(bien, null), 1500);
+      }, 1000);
     });
   }
 

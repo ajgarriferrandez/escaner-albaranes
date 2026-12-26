@@ -11,21 +11,23 @@ const raiz = document.getElementById('escaner');
 
 // ---------- Conexión con la app ----------
 const app = window.opener;
-let destino = null, id = null, acuse = null;
+let destino = null, id = null;
+let acuse = null, alConectar = null; // qué hacer cuando la app confirma y cuando se da a conocer
 
 if (app) {
   addEventListener('message', (e) => {
     if (e.source !== app || e.data?.canal !== CANAL || !ORIGEN_GAS.test(e.origin)) return;
-    if (e.data.tipo === 'abrir') { destino = e.origin; id = e.data.id; }
+    if (e.data.tipo === 'abrir') { destino = e.origin; id = e.data.id; const accion = alConectar; alConectar = null; accion?.(); }
     if (e.data.tipo === 'recibido' && e.data.id === id) acuse?.();
   });
   // Saludo sin datos: la app contesta con «abrir» y así se conoce su origen.
+  // Se insiste hasta que conteste, porque el móvil puede dejar parada la pestaña de la app mientras no se ve.
   let intentos = 0;
-  const saludar = () => app.postMessage({ canal: CANAL, tipo: 'listo' }, '*');
-  const saludo = setInterval(() => {
-    if (destino || ++intentos > 40) clearInterval(saludo);
-    else saludar();
-  }, 250);
+  const saludar = () => {
+    if (destino) return;
+    app.postMessage({ canal: CANAL, tipo: 'listo' }, '*');
+    setTimeout(saludar, ++intentos < 40 ? 250 : 2000);
+  };
   saludar();
 }
 
@@ -44,11 +46,7 @@ async function entregar(pdf) {
       bytes: await p.blob.arrayBuffer(), mime: p.blob.type, ancho: p.ancho, alto: p.alto,
     }))),
   };
-  await new Promise((bien, mal) => {
-    const limite = setTimeout(() => mal(new Error('la aplicación no responde')), 10000);
-    acuse = () => { clearTimeout(limite); bien(); };
-    enviar(datos, [datos.pdf, ...datos.paginas.map((p) => p.bytes)]);
-  });
+  enviar(datos, [datos.pdf, ...datos.paginas.map((p) => p.bytes)]);
 }
 
 // ---------- Páginas del albarán ----------
@@ -73,6 +71,7 @@ function pantalla(texto, contenido, ...botones) {
 }
 
 async function anadir() {
+  dejarDeEsperar();
   const foto = await escanear(raiz, { textoCancelar: paginas.length ? 'Volver' : 'Cancelar', preferencias });
   if (foto) paginas.push({ ...foto, url: URL.createObjectURL(foto.blob) });
   if (paginas.length) lista();
@@ -80,6 +79,7 @@ async function anadir() {
 }
 
 function lista() {
+  dejarDeEsperar();
   const fichas = paginas.map((p, i) => {
     const antes = boton('Antes', () => {
       [paginas[i - 1], paginas[i]] = [paginas[i], paginas[i - 1]];
@@ -118,18 +118,29 @@ async function finalizar() {
     barra.append(boton('Volver', lista));
     return;
   }
-  if (await hayConexion()) {
-    aviso.textContent = 'Enviando a la aplicación…';
-    try {
-      await entregar(pdf);
-      vaciar();
-      window.close();
-      pantalla('Enviado. Ya puedes volver a la pestaña de la aplicación.', crear('div', { className: 'esc-vista' }));
-      return;
-    } catch { /* se ofrece guardarlo a mano */ }
-  }
-  guardarAMano(pdf);
+  if (!app || app.closed) return guardarAMano(pdf);
+
+  aviso.textContent = 'Enviando a la aplicación…';
+  // La app confirma cuando recibe el albarán. En el móvil su pestaña puede estar parada hasta que se vuelve a ella,
+  // así que tardar en confirmar no es un error: el albarán ya está en camino.
+  const recibido = new Promise((bien) => { acuse = () => bien(true); });
+  recibido.then(() => {
+    dejarDeEsperar();
+    vaciar();
+    window.close();
+    pantalla('Enviado', crear('div', { className: 'esc-texto' }, crear('p', { textContent: 'Ya puedes volver a la pestaña de la aplicación.' })));
+  });
+  const mandar = () => entregar(pdf).catch(() => { dejarDeEsperar(); guardarAMano(pdf); });
+  if (destino) mandar(); else alConectar = mandar;
+  if (await Promise.race([recibido, new Promise((r) => setTimeout(r, 2500))]) || !acuse) return;
+
+  pantalla('Albarán listo', crear('div', { className: 'esc-texto' },
+    crear('p', { className: 'esc-grande', textContent: 'Vuelve a la pestaña de la aplicación' }),
+    crear('p', { textContent: 'El albarán aparece allí al abrirla, y esta pestaña se cierra sola.' }),
+    boton('No aparece: guardar el PDF', () => guardarAMano(pdf))));
 }
+
+function dejarDeEsperar() { acuse = alConectar = null; }
 
 // Salida cuando no hay app que lo reciba: guardar o compartir el PDF desde el móvil.
 function guardarAMano(pdf) {
@@ -145,7 +156,7 @@ function guardarAMano(pdf) {
   const n = paginas.length;
   const texto = crear('div', { className: 'esc-texto' },
     crear('p', { textContent: `${n} ${n === 1 ? 'página' : 'páginas'}, ${Math.max(1, Math.round(pdf.size / 1024))} KB` }),
-    ...(app ? [crear('p', { textContent: 'La aplicación no ha contestado. Guarda el PDF en el móvil y súbelo desde ella.' })] : []),
+    ...(app ? [crear('p', { textContent: 'Guarda el PDF en el móvil y súbelo desde la aplicación, en «Subir un PDF ya guardado».' })] : []),
     boton('Empezar otro albarán', () => { URL.revokeObjectURL(url); vaciar(); anadir(); }));
   pantalla('PDF listo', texto, ...acciones);
 }
