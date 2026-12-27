@@ -26,15 +26,21 @@
  *     // La segunda función, opcional, dice si esa entrega interesa.
  *   Escaner.configurar({ direccion: 'https://script.google.com/…', formulario: true });
  *     // La dirección de tu app, para que el escáner la abra él mismo. Con formulario: true, la app necesita doPost(e) y pasar lo que
- *     // recibe, { entrega, modo, contexto, pdf }, como tercer dato de alVolver. Es lo más seguro. Sin él, se intenta por mensajes.
+ *     // recibe, { entrega, modo, contexto, pdf, parte }, como tercer dato de alVolver. Es lo más seguro. Sin él, se intenta por mensajes.
+ *   Escaner.configurar({ alMedir: (parte) => … });
+ *     // Cómo ha ido cada escaneo, para saber cuándo y por qué el móvil cierra la app: { modo, paginas, segundos, viva, cerradaA, memoria, espera }.
+ *     // viva: si la app seguía abierta al terminar. cerradaA: en qué segundo se cerró. memoria: la del móvil, en GB. espera: segundos hasta verse en la app.
  */
 const Escaner = (() => {
-  const VERSION = '969ba0a6bb'; // la pone el empaquetador
+  const VERSION = '3b6cc2241f'; // la pone el empaquetador
   const CANAL = 'escaner-albaranes';
-  const ajustes = { funcion: 'motorEscaner', reserva: '', direccion: '', formulario: false };
+  const ajustes = { funcion: 'motorEscaner', reserva: '', direccion: '', formulario: false, alMedir: null };
   let motor = null; // promesa con la página del escáner
   let anterior = null;
   let conVuelta = false; // si la app sabe recoger lo escaneado después de volver a cargarse
+
+  /** Se cuenta aparte, para no retrasar la entrega. */
+  const medir = (parte) => { if (parte && ajustes.alMedir) setTimeout(() => ajustes.alMedir({ ...parte, espera: Math.max(0, Math.round((Date.now() - parte.enviado) / 100) / 10) })); };
 
   // --- El motor: se pide una vez al servidor y se guarda en el navegador ---
 
@@ -87,7 +93,7 @@ const Escaner = (() => {
         anterior = null;
         accion(valor);
       };
-      const entregar = (pdf, hojas) => fin(bien, { pdf: pdf && new Blob([pdf], { type: 'application/pdf' }), paginas: hojas.map(propio) });
+      const entregar = (pdf, hojas, parte) => { fin(bien, { pdf: pdf && new Blob([pdf], { type: 'application/pdf' }), paginas: hojas.map(propio) }); medir(parte); };
       anterior = () => fin(bien, null);
       // Si se cierra la pestaña a mano, cuenta como cancelado. Se espera un poco: desde fuera, el albarán puede estar aún en camino.
       vigia = setInterval(() => {
@@ -169,6 +175,7 @@ const Escaner = (() => {
       try {
         await recoger(d.modo === 'fotos' ? paginas : { pdf, paginas, pdfBase64: await aBase64(pdf) }, d.contexto);
         anotar(d.entrega);
+        medir(d.parte);
         source.postMessage({ canal: CANAL, tipo: 'recogido' }, origin); // ya se puede cerrar la otra pestaña
       } finally { recogido = false; }
     });
@@ -177,6 +184,7 @@ const Escaner = (() => {
     const pdfBase64 = llegada.pdf.replace(/-/g, '+').replace(/_/g, '/');
     const pdf = new Blob([Uint8Array.from(atob(pdfBase64), (c) => c.charCodeAt(0))], { type: 'application/pdf' }), paginas = await paginasDe(pdf);
     await recoger(llegada.modo === 'fotos' ? paginas : { pdf, paginas, pdfBase64: await aBase64(pdf) }, llegada.contexto);
+    medir(llegada.parte);
   }
 
   /** Las imágenes de un PDF hecho con este escáner. De cualquier otro, una lista vacía. */

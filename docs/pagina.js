@@ -20,8 +20,13 @@ const cuantas = (n) => `${n} ${NOMBRES[n === 1 ? 0 : 1]}`;
 
 // ---------- Conexión con la app ----------
 const app = window.opener;
+const appViva = () => { try { return !!app && !app.closed; } catch { return false; } };
 // La pestaña de la app. Sigue siendo la misma aunque el móvil la descargue por falta de memoria y se vuelva a cargar.
 let pestana = directo && app ? app.top : null;
+// Cuándo ha cerrado el móvil la pestaña de la app, en segundos desde que se abrió el escáner. Sirve para saber por qué ocurre.
+const segundos = () => Math.round(performance.now() / 1000);
+let cerradaA = null;
+if (directo && app) { const mirar = setInterval(() => { if (!appViva()) { cerradaA = segundos(); clearInterval(mirar); } }, 1000); }
 let destino = null, id = null;
 let acuse = null, alConectar = null; // qué hacer cuando la app confirma y cuando se da a conocer
 
@@ -59,6 +64,9 @@ async function entregar(pdf) {
   };
   enviar(datos, [datos.pdf, ...datos.paginas.map((p) => p.bytes)].filter(Boolean));
 }
+
+/** Cómo ha ido este escaneo, sin nada de lo escaneado. enviado: la hora, para medir cuánto tarda en verse en la app. */
+const parte = (viva) => ({ modo: deFotos ? 'fotos' : 'documento', paginas: paginas.length, segundos: segundos(), viva, cerradaA: viva ? null : cerradaA ?? segundos(), memoria: navigator.deviceMemory || null, enviado: Date.now() });
 
 // ---------- Páginas del albarán ----------
 const preferencias = {};
@@ -144,7 +152,7 @@ async function finalizar() {
   if (directo) {
     // La app recoge todo en el momento, aunque su pestaña esté parada: esta se puede cerrar ya.
     try {
-      if (!app.closed) { directo.entregar(pdf, sueltas()); return despedir(); }
+      if (appViva()) { directo.entregar(pdf, sueltas(), parte(true)); return despedir(); }
     } catch (e) { console.warn(e); }
     return directo.vuelve ? volverALaApp(pdf) : guardarAMano(pdf);
   }
@@ -181,7 +189,7 @@ async function volverALaApp(pdf) {
   const nombre = `app${Date.now()}`, nueva = window.open('', nombre);
   if (!nueva) return; // sin permiso para abrirla sola: queda el botón
   pestana = nueva;
-  const campos = { entrega, modo: opciones.modo, contexto: JSON.stringify(directo.contexto), pdf: datos.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '') };
+  const campos = { entrega, modo: opciones.modo, contexto: JSON.stringify(directo.contexto), pdf: datos.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, ''), parte: JSON.stringify(parte(false)) };
   const formulario = crear('form', { method: 'post', action: directo.direccion, target: nombre, hidden: true },
     ...Object.entries(campos).map(([name, value]) => crear('input', { type: 'hidden', name, value })));
   document.body.append(formulario);
@@ -207,7 +215,7 @@ function esperarApp(pdf) {
   const marcos = (w) => [w, ...Array.from({ length: w.length }, (_, i) => marcos(w[i])).flat()];
   const alContestar = (e) => {
     if (e.origin !== origin || e.data?.canal !== CANAL) return;
-    if (e.data.tipo === 'recojo') e.source.postMessage({ canal: CANAL, tipo: 'entrega', entrega, modo: opciones.modo, contexto: directo.contexto, pdf, paginas: sueltas() }, origin);
+    if (e.data.tipo === 'recojo') e.source.postMessage({ canal: CANAL, tipo: 'entrega', entrega, modo: opciones.modo, contexto: directo.contexto, pdf, paginas: sueltas(), parte: parte(false) }, origin);
     if (e.data.tipo === 'recogido') { dejarDeBuscar(); despedir(); }
   };
   const buscar = () => {
