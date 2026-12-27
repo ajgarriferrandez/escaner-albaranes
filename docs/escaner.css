@@ -43,3 +43,4 @@ html,body{margin:0;height:100%;background:#101214;color:#fff;font:16px/1.4 syste
 .esc-texto p{margin:0;max-width:34em}
 .esc-texto button{flex:none;padding:0 20px}
 .esc-texto .esc-grande{font-size:24px;line-height:1.2;font-weight:600}
+.esc-texto button.principal{background:#ffd23f;color:#17191b;font-weight:600;min-height:52px}

@@ -24,12 +24,14 @@
  *     // Si al móvil le falta memoria puede descargar la app mientras se escanea. Al volver a ella se carga de nuevo, y el escáner
  *     // le entrega aquí lo mismo que habría devuelto escanear() o fotos(). El contexto es el que se pasó al abrir: { contexto: {…} }.
  *     // La segunda función, opcional, dice si esa entrega interesa.
- *   Escaner.configurar({ direccion: 'https://script.google.com/…' });  // la de tu app, para que el escáner pueda volver a abrirla
+ *   Escaner.configurar({ direccion: 'https://script.google.com/…', formulario: true });
+ *     // La dirección de tu app, para que el escáner la abra él mismo. Con formulario: true, la app necesita doPost(e) y pasar lo que
+ *     // recibe, { entrega, modo, contexto, pdf }, como tercer dato de alVolver. Es lo más seguro. Sin él, se intenta por mensajes.
  */
 const Escaner = (() => {
-  const VERSION = 'a7d01ee5d2'; // la pone el empaquetador
+  const VERSION = '969ba0a6bb'; // la pone el empaquetador
   const CANAL = 'escaner-albaranes';
-  const ajustes = { funcion: 'motorEscaner', reserva: '', direccion: '' };
+  const ajustes = { funcion: 'motorEscaner', reserva: '', direccion: '', formulario: false };
   let motor = null; // promesa con la página del escáner
   let anterior = null;
   let conVuelta = false; // si la app sabe recoger lo escaneado después de volver a cargarse
@@ -103,7 +105,7 @@ const Escaner = (() => {
         if (acabado || ventana.closed) return;
         ventana.document.open();
         ventana.ESCANER = {
-          modo, maximo, paginas, contexto, direccion: ajustes.direccion, vuelve: conVuelta, entregar, cancelar: () => fin(bien, null),
+          modo, maximo, paginas, contexto, direccion: ajustes.direccion, formulario: ajustes.formulario, vuelve: conVuelta, entregar, cancelar: () => fin(bien, null),
           alCambiar: alCambiar && ((hojas) => { if (!acabado) alCambiar(hojas.map(propio)); }),
         };
         ventana.document.write(texto);
@@ -148,20 +150,46 @@ const Escaner = (() => {
     return r && r.paginas;
   }
 
-  function alVolver(recoger, interesa = () => true) {
+  // Las entregas ya recogidas: si se recarga la página, el navegador puede volver a mandar la misma.
+  const RECOGIDAS = 'escanerRecogidas';
+  const recogidas = () => { try { return JSON.parse(localStorage.getItem(RECOGIDAS)) || []; } catch { return []; } };
+  const anotar = (cual) => { try { localStorage.setItem(RECOGIDAS, JSON.stringify([...recogidas(), cual].slice(-20))); } catch { /* sin almacenamiento */ } };
+
+  async function alVolver(recoger, interesa = () => true, llegada = null) {
     let recogido = false;
     conVuelta = true;
     addEventListener('message', async ({ origin: de, source, data: d }) => {
       if (de !== origin || !source || !d || d.canal !== CANAL || recogido) return;
+      if (d.tipo === 'pendiente' && recogidas().includes(d.entrega)) return source.postMessage({ canal: CANAL, tipo: 'recogido' }, origin);
       if (d.tipo === 'pendiente' && interesa(d.contexto)) source.postMessage({ canal: CANAL, tipo: 'recojo' }, origin);
       if (d.tipo !== 'entrega') return;
+      if (recogidas().includes(d.entrega)) return;
       recogido = true;
       const paginas = d.paginas.map(propio), pdf = d.pdf && new Blob([d.pdf], { type: 'application/pdf' });
       try {
         await recoger(d.modo === 'fotos' ? paginas : { pdf, paginas, pdfBase64: await aBase64(pdf) }, d.contexto);
+        anotar(d.entrega);
         source.postMessage({ canal: CANAL, tipo: 'recogido' }, origin); // ya se puede cerrar la otra pestaña
       } finally { recogido = false; }
     });
+    if (!llegada || !llegada.pdf || recogidas().includes(llegada.entrega) || !interesa(llegada.contexto)) return;
+    anotar(llegada.entrega);
+    const pdfBase64 = llegada.pdf.replace(/-/g, '+').replace(/_/g, '/');
+    const pdf = new Blob([Uint8Array.from(atob(pdfBase64), (c) => c.charCodeAt(0))], { type: 'application/pdf' }), paginas = await paginasDe(pdf);
+    await recoger(llegada.modo === 'fotos' ? paginas : { pdf, paginas, pdfBase64: await aBase64(pdf) }, llegada.contexto);
+  }
+
+  /** Las imágenes de un PDF hecho con este escáner. De cualquier otro, una lista vacía. */
+  async function paginasDe(pdf) {
+    const bytes = new Uint8Array(await pdf.arrayBuffer()), texto = new TextDecoder('latin1').decode(bytes);
+    const imagen = /\/Subtype \/Image \/Width (\d+) \/Height (\d+) \/ColorSpace \/DeviceRGB \/BitsPerComponent 8 \/Filter \/DCTDecode \/Length (\d+) >>\nstream\n/g;
+    const paginas = [];
+    for (let m; (m = imagen.exec(texto));) {
+      const fin = imagen.lastIndex + Number(m[3]);
+      paginas.push({ blob: new Blob([bytes.subarray(imagen.lastIndex, fin)], { type: 'image/jpeg' }), ancho: Number(m[1]), alto: Number(m[2]) });
+      imagen.lastIndex = fin;
+    }
+    return paginas;
   }
 
   function aBase64(blob) {
@@ -184,6 +212,6 @@ const Escaner = (() => {
     return lienzo;
   }
 
-  return { configurar: (cambios) => { Object.assign(ajustes, cambios); }, preparar, escanear, fotos, alVolver, aBase64, aLienzo };
+  return { configurar: (cambios) => { Object.assign(ajustes, cambios); }, preparar, escanear, fotos, alVolver, paginasDe, aBase64, aLienzo };
 })();
 </script>

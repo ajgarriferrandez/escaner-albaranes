@@ -11,7 +11,7 @@ const CANAL = 'escaner-albaranes';
 const ORIGEN_GAS = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/;
 
 const raiz = document.getElementById('escaner');
-const directo = window.ESCANER || null; // { modo, maximo, paginas, contexto, direccion, vuelve, alCambiar, entregar, cancelar }
+const directo = window.ESCANER || null; // { modo, maximo, paginas, contexto, direccion, formulario, vuelve, alCambiar, entregar, cancelar }
 const opciones = directo || Object.fromEntries(new URLSearchParams(location.search));
 const deFotos = opciones.modo === 'fotos';
 const maximo = Number(opciones.maximo) || Infinity;
@@ -131,6 +131,7 @@ function lista() {
 }
 
 async function finalizar() {
+  entrega = Date.now().toString(36) + Math.random().toString(36).slice(2);
   const { aviso, barra } = pantalla(deFotos ? 'Guardando…' : 'Creando el PDF…', crear('div', { className: 'esc-vista' }));
   let pdf = null;
   try {
@@ -145,7 +146,7 @@ async function finalizar() {
     try {
       if (!app.closed) { directo.entregar(pdf, sueltas()); return despedir(); }
     } catch (e) { console.warn(e); }
-    return directo.vuelve ? esperarApp(pdf) : guardarAMano(pdf);
+    return directo.vuelve ? volverALaApp(pdf) : guardarAMano(pdf);
   }
   if (!app || app.closed) return guardarAMano(pdf);
 
@@ -167,26 +168,51 @@ async function finalizar() {
     ...(pdf ? [boton('No aparece: guardar el PDF', () => guardarAMano(pdf))] : [])));
 }
 
-// El móvil ha descargado la pestaña de la app. Al volver a ella se carga de nuevo, y entonces recoge lo escaneado.
+// El móvil ha descargado la pestaña de la app. Se abre otra vez, delante, con lo escaneado dentro: así no hay que buscarla.
+// Esta se queda detrás hasta que la app confirma que lo tiene, por si no hubiera cobertura, y entonces se cierra sola.
 let buscando = null;
+let entrega = ''; // distinta en cada envío: así la app no recoge dos veces la misma
+async function volverALaApp(pdf) {
+  esperarApp(pdf);
+  if (!directo.direccion || !navigator.onLine) return;
+  if (!directo.formulario) { pestana = window.open(directo.direccion, '_blank') || pestana; return; }
+  // Un formulario llega a la app aunque el navegador no deje hablar a las dos pestañas.
+  const datos = await aBase64(pdf || await crearPdf(paginas));
+  const nombre = `app${Date.now()}`, nueva = window.open('', nombre);
+  if (!nueva) return; // sin permiso para abrirla sola: queda el botón
+  pestana = nueva;
+  const campos = { entrega, modo: opciones.modo, contexto: JSON.stringify(directo.contexto), pdf: datos.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '') };
+  const formulario = crear('form', { method: 'post', action: directo.direccion, target: nombre, hidden: true },
+    ...Object.entries(campos).map(([name, value]) => crear('input', { type: 'hidden', name, value })));
+  document.body.append(formulario);
+  formulario.submit();
+  formulario.remove();
+}
+const aBase64 = (blob) => new Promise((bien, mal) => {
+  const l = new FileReader();
+  l.onload = () => bien(l.result.split(',')[1]);
+  l.onerror = () => mal(l.error);
+  l.readAsDataURL(blob);
+});
+
 function esperarApp(pdf) {
-  const n = paginas.length, plural = n > 1;
-  pantalla(deFotos ? 'Fotos listas' : 'Albarán listo', crear('div', { className: 'esc-texto' },
-    crear('p', { className: 'esc-grande', textContent: 'Vuelve a la pestaña de la aplicación' }),
-    crear('p', { textContent: `El móvil la ha cerrado para ahorrar memoria. Se abrirá otra vez y recogerá ${plural ? `las ${cuantas(n)}` : `la ${NOMBRES[0]}`} sola. No cierres esta pestaña.` }),
-    ...(directo.direccion ? [boton('Ya no está: abrir la aplicación', () => { pestana = window.open(directo.direccion, '_blank') || pestana; })] : []),
-    boton('Seguir escaneando', () => { dejarDeBuscar(); lista(); }),
+  const sinRed = !navigator.onLine;
+  pantalla(deFotos ? 'Foto lista' : 'Albarán listo', crear('div', { className: 'esc-texto' },
+    crear('p', { className: 'esc-grande', textContent: sinRed ? 'No hay conexión' : directo.direccion ? 'Abriendo la aplicación…' : 'Vuelve a la pestaña de la aplicación' }),
+    crear('p', { textContent: `${sinRed ? 'Cuando la recuperes, pulsa el botón.' : directo.direccion ? 'Si no se abre, pulsa el botón.' : 'Se abrirá otra vez y lo recogerá sola.'} Aquí ${paginas.length > 1 ? 'siguen guardadas' : 'sigue guardada'} ${deFotos ? 'la foto' : paginas.length > 1 ? `las ${cuantas(paginas.length)}` : 'la página'}.` }),
+    ...(directo.direccion ? [boton('Volver a la aplicación', () => volverALaApp(pdf), 'principal')] : []),
+    ...(maximo > 1 ? [boton('Seguir escaneando', () => { dejarDeBuscar(); lista(); })] : []),
     boton(pdf ? 'Guardar el PDF en el móvil' : 'Guardar en el móvil', () => { dejarDeBuscar(); guardarAMano(pdf); })));
 
   const marcos = (w) => [w, ...Array.from({ length: w.length }, (_, i) => marcos(w[i])).flat()];
   const alContestar = (e) => {
     if (e.origin !== origin || e.data?.canal !== CANAL) return;
-    if (e.data.tipo === 'recojo') e.source.postMessage({ canal: CANAL, tipo: 'entrega', modo: opciones.modo, contexto: directo.contexto, pdf, paginas: sueltas() }, origin);
+    if (e.data.tipo === 'recojo') e.source.postMessage({ canal: CANAL, tipo: 'entrega', entrega, modo: opciones.modo, contexto: directo.contexto, pdf, paginas: sueltas() }, origin);
     if (e.data.tipo === 'recogido') { dejarDeBuscar(); despedir(); }
   };
   const buscar = () => {
     // Solo le llega a una página de la misma app: las demás son de otro origen.
-    try { marcos(pestana).forEach((w) => w.postMessage({ canal: CANAL, tipo: 'pendiente', contexto: directo.contexto }, origin)); } catch { /* se está cargando */ }
+    try { marcos(pestana).forEach((w) => w.postMessage({ canal: CANAL, tipo: 'pendiente', entrega, contexto: directo.contexto }, origin)); } catch { /* se está cargando */ }
   };
   dejarDeBuscar();
   addEventListener('message', alContestar);
