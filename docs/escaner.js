@@ -8,7 +8,11 @@ import { ampliable } from './ampliar.js';
 
 const LADOS = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 const COLOR = '#ffd23f';
-const LADO_MAXIMO = 4000; // píxeles; más no aporta detalle y agota la memoria de algunos móviles
+// Con poca memoria se pide menos vídeo. El detalle lo da la foto, que va aparte.
+const VIDEO = navigator.deviceMemory <= 4 ? [2560, 1440] : [3840, 2160];
+const LADO_MAXIMO = 3000; // píxeles: unos 250 por pulgada en un A4. Más agota la memoria de algunos móviles
+const LADO_SENSOR = 4000; // lo que se pide a la cámara; después se reduce, y queda más nítido
+const LADO_FOTO = 2000; // para las fotos que no son documentos
 
 const ERRORES = {
   NotAllowedError: 'El navegador no tiene permiso para usar la cámara. Actívalo en los ajustes del sitio (el icono junto a la dirección) y pulsa Reintentar.',
@@ -17,13 +21,13 @@ const ERRORES = {
 };
 
 /**
- * Escanea una página.
+ * Escanea una página, o hace una foto normal con documento: false (sin bordes, recorte ni resaltado).
  * preferencias guarda los ajustes elegidos a mano; pasando el mismo objeto se conservan entre páginas.
  * @param {HTMLElement} contenedor
- * @param {{calidad?: number, textoCancelar?: string, preferencias?: object}} [opciones]
+ * @param {{calidad?: number, textoCancelar?: string, preferencias?: object, documento?: boolean}} [opciones]
  */
 export function escanear(contenedor, opciones = {}) {
-  const { calidad = 0.9, textoCancelar = 'Cancelar', preferencias = {} } = opciones;
+  const { calidad = 0.9, textoCancelar = 'Cancelar', preferencias = {}, documento: esDocumento = true } = opciones;
   const ajustes = (preferencias.camara ??= {}); // zoom, brillo y luz
   const aspecto = (preferencias.aspecto ??= { modo: 'color', contraste: 0 });
 
@@ -111,7 +115,7 @@ export function escanear(contenedor, opciones = {}) {
       }
       const nuevo = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: VIDEO[0] }, height: { ideal: VIDEO[1] } },
       });
       if (mio !== turno) { nuevo.getTracks().forEach((t) => t.stop()); return; }
       flujo = nuevo;
@@ -125,7 +129,8 @@ export function escanear(contenedor, opciones = {}) {
     disparo.disabled = false;
 
     prepararControles(mio, flujo.getVideoTracks()[0], derecha);
-    vigilar(mio, disparo);
+    if (esDocumento) vigilar(mio, disparo);
+    else decir('Encuadra y haz la foto');
   }
 
   // Chrome en Android tarda un poco en decir qué permite la cámara: se le vuelve a preguntar.
@@ -206,8 +211,7 @@ export function escanear(contenedor, opciones = {}) {
       const { videoWidth: w, videoHeight: h } = video;
       if (w && !document.hidden) {
         const k = 640 / Math.max(w, h);
-        mini.width = Math.round(w * k);
-        mini.height = Math.round(h * k);
+        medir(mini, Math.round(w * k), Math.round(h * k));
         mini.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, mini.width, mini.height);
         const q = await detectarRapido(mini).catch(() => null);
         if (mio !== turno) return;
@@ -239,14 +243,20 @@ export function escanear(contenedor, opciones = {}) {
     return Math.max((Math.max(...xs) - Math.min(...xs)) / w, (Math.max(...ys) - Math.min(...ys)) / h);
   }
 
-  function limpiarMarco() { marco.width = marco.width; }
+  // Cambiar el tamaño de un canvas, aunque sea al mismo, reserva memoria nueva. En el vídeo serían decenas de veces por segundo.
+  function medir(lienzo, ancho, alto) {
+    if (lienzo.width !== ancho) lienzo.width = ancho;
+    if (lienzo.height !== alto) lienzo.height = alto;
+  }
+
+  function limpiarMarco() { marco.getContext('2d').clearRect(0, 0, marco.width, marco.height); }
 
   function pintarMarco(q, w, h) {
-    marco.width = w * 2;
-    marco.height = h * 2;
-    if (!q) return;
+    medir(marco, w * 2, h * 2);
     const c = marco.getContext('2d');
-    c.scale(2, 2);
+    c.setTransform(2, 0, 0, 2, 0, 0);
+    c.clearRect(0, 0, w, h);
+    if (!q) return;
     c.beginPath();
     LADOS.forEach((l, i) => c[i ? 'lineTo' : 'moveTo'](q[l].x, q[l].y));
     c.closePath();
@@ -273,6 +283,8 @@ export function escanear(contenedor, opciones = {}) {
     const foto = (await fotoFija(fotograma).catch(() => null)) || fotograma;
     if (mio !== turno) return;
     parar();
+    if (foto !== fotograma) soltar(fotograma);
+    if (!esDocumento) return mirar(foto);
     const actual = turno;
     decir('Buscando los bordes…');
     const esquinas = await detectarPreciso(foto).catch(() => null);
@@ -282,13 +294,13 @@ export function escanear(contenedor, opciones = {}) {
   // Foto del sensor, con más detalle que el vídeo. No existe en todos los navegadores.
   async function fotoFija(fotograma) {
     // Con la luz encendida el flash puede apagarla a mitad de foto: se usa el vídeo.
-    if (!window.ImageCapture || ajustes.torch) return null;
+    if (!esDocumento || !window.ImageCapture || ajustes.torch) return null;
     const captura = new ImageCapture(flujo.getVideoTracks()[0]);
     const plazo = (promesa, ms) => Promise.race([promesa, new Promise((_, mal) => setTimeout(() => mal(new Error('plazo')), ms))]);
     const puede = await plazo(captura.getPhotoCapabilities(), 1500);
     const pedido = {};
     if (puede.imageWidth?.max && puede.imageHeight?.max) {
-      const k = Math.min(1, LADO_MAXIMO / Math.max(puede.imageWidth.max, puede.imageHeight.max));
+      const k = Math.min(1, LADO_SENSOR / Math.max(puede.imageWidth.max, puede.imageHeight.max));
       pedido.imageWidth = Math.round(puede.imageWidth.max * k);
       pedido.imageHeight = Math.round(puede.imageHeight.max * k);
     }
@@ -297,7 +309,7 @@ export function escanear(contenedor, opciones = {}) {
     const k = Math.min(1, LADO_MAXIMO / Math.max(mapa.width, mapa.height));
     const ancho = Math.round(mapa.width * k), alto = Math.round(mapa.height * k);
     // Solo compensa si trae bastante más detalle, y no si viene girada respecto a lo que se veía.
-    const mejora = ancho * alto > fotograma.width * fotograma.height * 1.2;
+    const mejora = mapa.width * mapa.height > fotograma.width * fotograma.height * 1.2;
     const mismaPosicion = ancho > alto === fotograma.width > fotograma.height;
     const lienzo = mejora && mismaPosicion ? aLienzo(mapa, ancho, alto) : null;
     mapa.close();
@@ -310,6 +322,32 @@ export function escanear(contenedor, opciones = {}) {
     c.height = alto;
     c.getContext('2d').drawImage(imagen, 0, 0, ancho, alto);
     return c;
+  }
+
+  // Los lienzos grandes se vacían en cuanto sobran: el navegador puede tardar en liberar su memoria.
+  function soltar(lienzo) { if (lienzo) lienzo.width = lienzo.height = 0; }
+
+  // Foto que no es un documento: se ve y se acepta.
+  function mirar(foto) {
+    fase = 'final';
+    const k = Math.min(1, LADO_FOTO / Math.max(foto.width, foto.height));
+    const final = aLienzo(foto, Math.round(foto.width * k), Math.round(foto.height * k));
+    soltar(foto);
+    video.hidden = marco.hidden = true;
+    final.classList.add('esc-final');
+    vista.append(final);
+    const ampliacion = ampliable(vista);
+    ampliacion.aplicar(final);
+    alLimpiar = ampliacion.quitar;
+    decir('¿Se ve bien? Amplía con dos dedos');
+    const usar = boton('Usar foto', async () => {
+      usar.disabled = true;
+      const blob = await new Promise((r) => final.toBlob(r, 'image/jpeg', 0.85));
+      if (blob) return salir({ blob, ancho: final.width, alto: final.height });
+      usar.disabled = false;
+      decir('No se ha podido guardar la foto. Repítela');
+    }, 'principal');
+    barra.replaceChildren(boton('Repetir', abrirCamara), usar);
   }
 
   function editar(foto, esquinas, detectado, estado) {
@@ -354,6 +392,7 @@ export function escanear(contenedor, opciones = {}) {
 
     const refrescar = () => {
       const { modo, contraste } = estado;
+      if (documento !== recorte) soltar(documento);
       documento = modo === 'original' ? recorte : pintar(datos, { contraste, grises: modo === 'grises' });
       vista.querySelector('.esc-final')?.remove();
       documento.classList.add('esc-final');
@@ -387,7 +426,9 @@ export function escanear(contenedor, opciones = {}) {
         if (!blob) throw new Error('no se ha podido crear la imagen');
         aspecto.modo = estado.modo;
         aspecto.contraste = estado.contraste;
-        salir({ blob, ancho: documento.width, alto: documento.height });
+        const { width: ancho, height: alto } = documento;
+        [foto, recorteBase, recorte, documento].forEach(soltar);
+        salir({ blob, ancho, alto });
       } catch (e) {
         decir(`No se ha podido guardar la foto: ${e.message}`);
         botones.forEach((b) => { b.disabled = false; });

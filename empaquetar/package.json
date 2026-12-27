@@ -1,0 +1,7 @@
+{
+  "name": "empaquetar-escaner",
+  "private": true,
+  "type": "module",
+  "scripts": { "empaquetar": "node empaquetar.js" },
+  "devDependencies": { "esbuild": "0.28.2" }
+}

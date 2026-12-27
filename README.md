@@ -1,39 +1,50 @@
 # Escáner de albaranes para Google Apps Script
 
-Google Apps Script no permite usar la cámara dentro de sus páginas. Por eso el escáner es una página aparte, en GitHub Pages. Tu app de GAS la abre en otra pestaña y recibe un PDF con todas las páginas ya recortadas.
+Escanea documentos con la cámara del navegador: busca los bordes, recorta, endereza, resalta el texto y crea un PDF. También hace fotos normales.
 
-- `docs/`: el escáner (cámara, detección de bordes, ajuste de esquinas, perspectiva y resaltado del texto).
-- `gas/`: los tres archivos que se copian en Apps Script.
+Google Apps Script no permite usar la cámara dentro de sus páginas, porque las mete en un marco sin ese permiso. La solución es abrirla en otra pestaña, y hay dos formas:
 
-Las fotos pasan directamente del escáner a tu app dentro del navegador. No se suben a GitHub.
+- **Dentro de tu proyecto (recomendada)**: la app escribe el escáner en una pestaña vacía que abre ella misma. No depende de ninguna página externa.
+- **Desde GitHub Pages**: la app abre esta página alojada y recibe el resultado por mensajes. Puede servir de reserva.
 
-## Publicar el escáner
+Las fotos no salen del navegador hasta que tu app las guarda.
 
-1. Sube este contenido a un repositorio público llamado `escaner-albaranes`.
-2. En **Settings > Pages**, elige **Deploy from a branch**, rama `main`, carpeta `/docs`, y guarda.
-3. En un par de minutos el escáner estará en `https://ajgarriferrandez.github.io/escaner-albaranes/`. Ábrelo en el móvil para probar la cámara sin GAS.
+## Carpetas
 
-## Conectarlo con Apps Script
+- `docs/`: el código del escáner, y lo que publica GitHub Pages.
+- `gas/EscanerUtils.html` y `gas/EscanerMotor.html`: lo que se copia en Apps Script. `EscanerMotor` se genera a partir de `docs/`.
+- `gas/Codigo.gs` y `gas/Index.html`: una app de ejemplo.
+- `empaquetar/`: genera `EscanerMotor.html`. Después de cambiar algo en `docs/`: `cd empaquetar && npm install && npm run empaquetar`.
 
-1. En [script.new](https://script.new), pega `gas/Codigo.gs`.
-2. Crea dos archivos HTML, `Index` y `EscanerCliente`, y pega su contenido.
-3. **Implementar > Nueva implementación > Aplicación web**. Con **Ejecutar como: yo**, todos los PDF van a tu Drive. En quién tiene acceso, elige solo a quien deba usarla.
-4. La primera vez, Google pide permiso para acceder a Drive.
+## Usarlo en una app
 
-Los PDF se guardan en una carpeta de Drive llamada `Albaranes`, que se crea sola.
-
-## Insertarlo en un Google Site
-
-En el Site, **Insertar > Incorporar** y pega la dirección de la aplicación web. El escáner se abre en otra pestaña. Si el Site no recibiera el PDF, el escáner permite guardarlo en el móvil y la app tiene la opción **Subir un PDF ya guardado**.
-
-## Usarlo en otra app
-
-Añade `EscanerCliente` al proyecto, inclúyelo en tu página como hace `Index` y llama desde un clic:
+1. Crea dos archivos HTML, `EscanerUtils` y `EscanerMotor`, y pega su contenido.
+2. En un archivo `.gs`:
 
 ```js
-const albaran = await Escaner.escanear(ESCANER_URL); // null si se cancela
-// albaran.pdf, albaran.pdfBase64 y albaran.paginas, con las imágenes sueltas
+function motorEscaner() { return HtmlService.createHtmlOutputFromFile('EscanerMotor').getContent(); }
 ```
+
+3. En tu página, que tiene que ser una plantilla, incluye solo `EscanerUtils`:
+
+```html
+<?!= HtmlService.createHtmlOutputFromFile('EscanerUtils').getContent() ?>
+```
+
+4. Llama siempre desde un clic, o el navegador no deja abrir la pestaña:
+
+```js
+const a = await Escaner.escanear();                // null si se cancela
+// a.pdf, a.pdfBase64 y a.paginas: [{ blob, ancho, alto }]
+const fotos = await Escaner.fotos({ maximo: 5 });  // [{ blob, ancho, alto }] o null
+```
+
+El resto de opciones están explicadas al principio de `EscanerUtils.html`. Al actualizar, cambia los dos archivos a la vez.
+
+## Publicarlo en GitHub Pages, como reserva
+
+1. En **Settings > Pages**, elige **Deploy from a branch**, rama `main`, carpeta `/docs`, y guarda.
+2. En la app: `Escaner.configurar({ reserva: 'https://ajgarriferrandez.github.io/escaner-albaranes/' })`. Se usa si no se puede cargar `EscanerMotor`, o siempre con `Escaner.escanear({ soloReserva: true })`.
 
 ## Software de terceros
 

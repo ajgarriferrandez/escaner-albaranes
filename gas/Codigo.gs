@@ -1,4 +1,4 @@
-// Dirección de tu escáner en GitHub Pages. Tiene que terminar en /
+// Escáner de reserva en GitHub Pages, por si no se puede cargar EscanerMotor. Tiene que terminar en /
 const ESCANER_URL = 'https://ajgarriferrandez.github.io/escaner-albaranes/';
 // Carpeta de Drive donde se guardan los PDF. Si no existe, se crea.
 const CARPETA = 'Albaranes';
@@ -10,6 +10,9 @@ function doGet() {
     .setTitle('Albaranes')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
+
+/** Lo pide EscanerUtils al abrir el escáner. */
+function motorEscaner() { return incluir('EscanerMotor'); }
 
 function incluir(archivo) {
   return HtmlService.createHtmlOutputFromFile(archivo).getContent();

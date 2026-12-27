@@ -1,10 +1,11 @@
 // Detección del documento: localiza las cuatro esquinas del papel en una imagen.
 import { Scanner, extractDocument } from './scanic.js';
 
-const BASE = new URL('./', import.meta.url).href;
+// Los pesos del detector van dentro de la página si es la de Apps Script (EscanerMotor.html); si no, en un archivo aparte.
+const ml = { minScore: 0.6, ...(document.getElementById('pesos') ? { modelBytes: leerPesos(), modelUrl: 'pesos' } : { assetBaseUrl: new URL('./', import.meta.url).href }) };
 const LADOS = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 
-const neuronal = new Scanner({ mode: 'detect', detector: 'ml', ml: { assetBaseUrl: BASE, minScore: 0.6 } });
+const neuronal = new Scanner({ mode: 'detect', detector: 'ml', ml });
 const clasico = new Scanner({ mode: 'detect' });
 
 /** Detección rápida para el vídeo en directo. Devuelve las esquinas o null. */
@@ -83,4 +84,17 @@ export async function enderezar(lienzo, esquinas) {
   const r = await extractDocument(lienzo, esquinas, { output: 'canvas' });
   if (!r.success || !r.output) throw new Error(r.message || 'No se ha podido recortar el documento');
   return r.output;
+}
+
+// Los pesos vienen en base64 y con 16 bits por número, para que ocupen la mitad. El detector los quiere de 32.
+function leerPesos() {
+  const nodo = document.getElementById('pesos');
+  const bytes = Uint8Array.from(atob(nodo.textContent), (c) => c.charCodeAt(0));
+  nodo.remove(); // más de 1 MB de texto que ya no hace falta
+  const cortos = new Uint16Array(bytes.buffer), largos = new Float32Array(cortos.length);
+  for (let i = 0; i < cortos.length; i++) {
+    const v = cortos[i], exponente = (v >> 10) & 31, resto = v & 1023;
+    largos[i] = (v & 32768 ? -1 : 1) * (exponente ? 2 ** (exponente - 15) * (1 + resto / 1024) : (2 ** -14 * resto) / 1024);
+  }
+  return new Uint8Array(largos.buffer);
 }

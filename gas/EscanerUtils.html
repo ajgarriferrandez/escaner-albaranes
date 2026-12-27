@@ -1,0 +1,167 @@
+<script>
+/**
+ * Escáner de albaranes y cámara de fotos para apps de Apps Script. No depende de nada más.
+ *
+ * Google bloquea la cámara dentro de sus apps. Por eso se abre en otra pestaña del navegador, que crea la propia app.
+ * No usa la cámara del móvil, que puede cerrar el navegador por falta de memoria.
+ *
+ * Instalación: este archivo, EscanerMotor.html y esta función en cualquier archivo .gs:
+ *   function motorEscaner() { return HtmlService.createHtmlOutputFromFile('EscanerMotor').getContent(); }
+ * En la página se incluye como cualquier otro archivo HTML (ver el README).
+ *
+ * Uso, siempre desde un clic (si no, el navegador no deja abrir la pestaña):
+ *   const a = await Escaner.escanear();             // null si se cancela
+ *   a.pdf, a.pdfBase64                              // todas las páginas en un PDF
+ *   a.paginas                                       // [{ blob, ancho, alto }], cada página en JPEG
+ *   const fotos = await Escaner.fotos({ maximo: 5 });  // [{ blob, ancho, alto }] o null. Sin recorte ni resaltado
+ *   const lienzo = await Escaner.aLienzo(fotos[0]);    // canvas, por si hace falta
+ *
+ * Opcional:
+ *   Escaner.preparar();                             // al cargar la página, para que después se abra al momento
+ *   Escaner.configurar({ reserva: 'https://…/' });  // escáner alojado fuera, por si el de la app no se puede cargar
+ *   { alCambiar: (paginas) => …, paginas }          // guardar lo escaneado a medias y seguir después donde se dejó
+ */
+const Escaner = (() => {
+  const VERSION = 'fe2a9bf8a1'; // la pone el empaquetador
+  const CANAL = 'escaner-albaranes';
+  const ajustes = { funcion: 'motorEscaner', reserva: '' };
+  let motor = null; // promesa con la página del escáner
+  let anterior = null;
+
+  // --- El motor: se pide una vez al servidor y se guarda en el navegador ---
+
+  const almacen = (modo, accion) => new Promise((bien, mal) => {
+    const abrir = indexedDB.open('escaner', 1);
+    abrir.onupgradeneeded = () => abrir.result.createObjectStore('motor');
+    abrir.onerror = () => mal(abrir.error);
+    abrir.onsuccess = () => {
+      const t = abrir.result.transaction('motor', modo), p = accion(t.objectStore('motor'));
+      t.oncomplete = () => { abrir.result.close(); bien(p.result); };
+      t.onabort = t.onerror = () => { abrir.result.close(); mal(t.error); };
+    };
+  });
+  const versionDe = (texto) => (/data-version="(\w+)"/.exec(texto || '') || [])[1];
+
+  function preparar() {
+    motor = motor || (async () => {
+      const guardado = await almacen('readonly', (a) => a.get('texto')).catch(() => null);
+      if (guardado && versionDe(guardado) === VERSION) return guardado;
+      const texto = await new Promise((bien, mal) => { google.script.run.withSuccessHandler(bien).withFailureHandler(mal)[ajustes.funcion](); });
+      if (!versionDe(texto)) throw new Error('El archivo EscanerMotor no está completo.');
+      if (versionDe(texto) !== VERSION) console.warn('EscanerMotor y EscanerUtils son de versiones distintas. Actualiza los dos.');
+      almacen('readwrite', (a) => a.put(texto, 'texto')).catch(() => {}); // sin sitio en el móvil, se pide cada vez
+      return texto;
+    })();
+    motor.catch(() => { motor = null; }); // para poder reintentarlo
+    return motor;
+  }
+
+  // --- La pestaña ---
+
+  const ESPERA = '<!DOCTYPE html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Escáner</title>'
+    + '<body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#101214;color:#fff;font:18px system-ui,sans-serif;text-align:center"><p id="texto">Preparando la cámara…</p>';
+  const propio = ({ blob, ancho, alto }) => ({ blob: new Blob([blob], { type: blob.type }), ancho, alto }); // sigue valiendo al cerrarse la otra pestaña
+
+  function abrir(modo, { maximo = 0, paginas = [], alCambiar, soloReserva = false } = {}) {
+    if (anterior) anterior();
+    const ventana = window.open('', '_blank');
+    if (!ventana) return Promise.reject(new Error('El navegador no ha dejado abrir la pestaña de la cámara. Permite las ventanas emergentes.'));
+    ventana.document.write(ESPERA);
+    ventana.document.close();
+
+    return new Promise((bien, mal) => {
+      let vigia = null, dejarDeEscuchar = () => {}, acabado = false;
+      const fin = (accion, valor) => {
+        if (acabado) return;
+        acabado = true;
+        clearTimeout(vigia); // vale también para el intervalo
+        dejarDeEscuchar();
+        anterior = null;
+        accion(valor);
+      };
+      const entregar = (pdf, hojas) => fin(bien, { pdf: pdf && new Blob([pdf], { type: 'application/pdf' }), paginas: hojas.map(propio) });
+      anterior = () => fin(bien, null);
+      // Si se cierra la pestaña a mano, cuenta como cancelado. Se espera un poco: desde fuera, el albarán puede estar aún en camino.
+      vigia = setInterval(() => {
+        if (!ventana.closed) return;
+        clearInterval(vigia);
+        vigia = setTimeout(() => fin(bien, null), 1500);
+      }, 1000);
+
+      const desdeFuera = () => {
+        dejarDeEscuchar = escuchar(ventana, entregar, () => fin(bien, null));
+        ventana.location.href = ajustes.reserva + '?modo=' + modo + '&maximo=' + (maximo || '');
+      };
+      if (soloReserva && ajustes.reserva) return desdeFuera();
+      preparar().then((texto) => {
+        if (acabado || ventana.closed) return;
+        ventana.document.open();
+        ventana.ESCANER = {
+          modo, maximo, paginas, entregar, cancelar: () => fin(bien, null),
+          alCambiar: alCambiar && ((hojas) => { if (!acabado) alCambiar(hojas.map(propio)); }),
+        };
+        ventana.document.write(texto);
+        ventana.document.close();
+      }).catch((e) => {
+        if (acabado || ventana.closed) return;
+        if (ajustes.reserva) return desdeFuera();
+        ventana.close();
+        fin(mal, new Error('No se ha podido cargar el escáner: ' + e.message));
+      });
+    });
+  }
+
+  /** El escáner alojado fuera es de otro sitio web, y solo se puede hablar con él por mensajes. */
+  function escuchar(ventana, entregar, cancelar) {
+    const origen = new URL(ajustes.reserva).origin, id = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    const responder = (tipo) => { if (!ventana.closed) ventana.postMessage({ canal: CANAL, tipo, id }, origen); };
+    const alLlegar = ({ origin, source, data: d }) => {
+      // Si la pestaña del escáner ya se ha cerrado, el navegador deja source vacío.
+      if (origin !== origen || (source && source !== ventana) || !d || d.canal !== CANAL) return;
+      if (d.tipo === 'listo') return responder('abrir');
+      if (d.id !== id) return;
+      if (d.tipo === 'cancelado') return cancelar();
+      if (d.tipo === 'albaran') {
+        responder('recibido');
+        entregar(d.pdf, d.paginas.map((p) => ({ blob: new Blob([p.bytes], { type: p.mime }), ancho: p.ancho, alto: p.alto })));
+      }
+    };
+    addEventListener('message', alLlegar);
+    return () => removeEventListener('message', alLlegar);
+  }
+
+  // --- Lo que se usa desde fuera ---
+
+  async function escanear(opciones) {
+    const r = await abrir('documento', opciones);
+    return r && { ...r, pdfBase64: await aBase64(r.pdf) };
+  }
+
+  async function fotos(opciones) {
+    const r = await abrir('fotos', opciones);
+    return r && r.paginas;
+  }
+
+  function aBase64(blob) {
+    return new Promise((bien, mal) => {
+      const l = new FileReader();
+      l.onload = () => bien(l.result.split(',')[1]);
+      l.onerror = () => mal(l.error);
+      l.readAsDataURL(blob);
+    });
+  }
+
+  /** Dibuja una página o una foto en un canvas, con el ancho máximo que se pida. */
+  async function aLienzo({ blob }, anchoMaximo = Infinity) {
+    const imagen = await createImageBitmap(blob), k = Math.min(1, anchoMaximo / imagen.width);
+    const lienzo = document.createElement('canvas');
+    lienzo.width = Math.round(imagen.width * k);
+    lienzo.height = Math.round(imagen.height * k);
+    lienzo.getContext('2d').drawImage(imagen, 0, 0, lienzo.width, lienzo.height);
+    imagen.close();
+    return lienzo;
+  }
+
+  return { configurar: (cambios) => { Object.assign(ajustes, cambios); }, preparar, escanear, fotos, aBase64, aLienzo };
+})();
+</script>

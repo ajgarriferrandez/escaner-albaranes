@@ -23,16 +23,16 @@ button:disabled{opacity:.5}
 <p><a id="enlace" target="_blank" rel="noopener" hidden>Abrir el PDF en Drive</a></p>
 <div id="paginas"></div>
 
-<?!= incluir('EscanerCliente'); ?>
+<?!= incluir('EscanerUtils'); ?>
 <script>
-const ESCANER_URL = <?!= JSON.stringify(escanerUrl) ?>;
+Escaner.configurar({ reserva: <?!= JSON.stringify(escanerUrl) ?> });
 const $ = (id) => document.getElementById(id);
 const decir = (t) => { $('estado').textContent = t; };
 
 $('escanear').onclick = async () => {
   decir('Escáner abierto en otra pestaña');
   try {
-    const albaran = await Escaner.escanear(ESCANER_URL);
+    const albaran = await Escaner.escanear();
     if (!albaran) { decir('No ha llegado ningún albarán. Si lo guardaste en el móvil, súbelo aquí.'); return; }
     mostrar(albaran.paginas);
     guardar(albaran.pdfBase64);

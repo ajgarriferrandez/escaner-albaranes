@@ -1,5 +1,8 @@
-// Página del escáner: reúne las páginas de un albarán y crea el PDF.
-// Abierta desde una app de GAS se lo devuelve; abierta directamente, permite guardarlo o compartirlo.
+// Página del escáner: reúne las páginas de un albarán y crea el PDF, o hace fotos sueltas.
+// Puede abrirse de tres formas:
+//   - desde la propia app de GAS (EscanerUtils escribe esta página en una pestaña): la app deja en window.ESCANER cómo devolverle todo;
+//   - desde una app de GAS, en esta dirección: habla con ella por mensajes;
+//   - directamente: permite guardar o compartir el PDF.
 import { escanear } from './escaner.js';
 import { crearPdf } from './pdf.js';
 
@@ -8,13 +11,19 @@ const CANAL = 'escaner-albaranes';
 const ORIGEN_GAS = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/;
 
 const raiz = document.getElementById('escaner');
+const directo = window.ESCANER || null; // { modo, maximo, paginas, alCambiar, entregar, cancelar }
+const opciones = directo || Object.fromEntries(new URLSearchParams(location.search));
+const deFotos = opciones.modo === 'fotos';
+const maximo = Number(opciones.maximo) || Infinity;
+const NOMBRES = deFotos ? ['foto', 'fotos'] : ['página', 'páginas'];
+const cuantas = (n) => `${n} ${NOMBRES[n === 1 ? 0 : 1]}`;
 
 // ---------- Conexión con la app ----------
 const app = window.opener;
 let destino = null, id = null;
 let acuse = null, alConectar = null; // qué hacer cuando la app confirma y cuando se da a conocer
 
-if (app) {
+if (app && !directo) {
   addEventListener('message', (e) => {
     if (e.source !== app || e.data?.canal !== CANAL || !ORIGEN_GAS.test(e.origin)) return;
     if (e.data.tipo === 'abrir') { destino = e.origin; id = e.data.id; const accion = alConectar; alConectar = null; accion?.(); }
@@ -41,17 +50,23 @@ async function hayConexion() {
 async function entregar(pdf) {
   const datos = {
     tipo: 'albaran',
-    pdf: await pdf.arrayBuffer(),
+    pdf: pdf ? await pdf.arrayBuffer() : null,
     paginas: await Promise.all(paginas.map(async (p) => ({
       bytes: await p.blob.arrayBuffer(), mime: p.blob.type, ancho: p.ancho, alto: p.alto,
     }))),
   };
-  enviar(datos, [datos.pdf, ...datos.paginas.map((p) => p.bytes)]);
+  enviar(datos, [datos.pdf, ...datos.paginas.map((p) => p.bytes)].filter(Boolean));
 }
 
 // ---------- Páginas del albarán ----------
 const preferencias = {};
 let paginas = [];
+const conVista = (p) => ({ ...p, url: URL.createObjectURL(p.blob) });
+
+/** La app guarda una copia por si el móvil cierra el navegador a mitad. Si no puede, se sigue igual. */
+function avisarCambio() {
+  try { directo?.alCambiar?.(paginas.map(({ blob, ancho, alto }) => ({ blob, ancho, alto }))); } catch (e) { console.warn(e); }
+}
 
 addEventListener('beforeunload', (e) => { if (paginas.length) e.preventDefault(); });
 
@@ -72,9 +87,10 @@ function pantalla(texto, contenido, ...botones) {
 
 async function anadir() {
   dejarDeEsperar();
-  const foto = await escanear(raiz, { textoCancelar: paginas.length ? 'Volver' : 'Cancelar', preferencias });
-  if (foto) paginas.push({ ...foto, url: URL.createObjectURL(foto.blob) });
-  if (paginas.length) lista();
+  const foto = await escanear(raiz, { textoCancelar: paginas.length ? 'Volver' : 'Cancelar', preferencias, documento: !deFotos });
+  if (foto) { paginas.push(conVista(foto)); avisarCambio(); }
+  if (foto && maximo === 1) finalizar();
+  else if (paginas.length) lista();
   else cancelar();
 }
 
@@ -83,14 +99,16 @@ function lista() {
   const fichas = paginas.map((p, i) => {
     const antes = boton('Antes', () => {
       [paginas[i - 1], paginas[i]] = [paginas[i], paginas[i - 1]];
+      avisarCambio();
       lista();
     });
     antes.disabled = i === 0;
-    antes.setAttribute('aria-label', `Poner antes la página ${i + 1}`);
+    antes.setAttribute('aria-label', `Poner antes la ${NOMBRES[0]} ${i + 1}`);
     const borrar = boton('Borrar', () => {
       if (borrar.dataset.seguro) {
         URL.revokeObjectURL(p.url);
         paginas.splice(i, 1);
+        avisarCambio();
         if (paginas.length) lista(); else anadir();
       } else {
         borrar.dataset.seguro = '1';
@@ -98,21 +116,21 @@ function lista() {
         borrar.className = 'principal';
       }
     });
-    borrar.setAttribute('aria-label', `Borrar la página ${i + 1}`);
-    return crear('li', {}, crear('img', { src: p.url, alt: `Página ${i + 1}` }), crear('span', { textContent: `Página ${i + 1}` }),
+    borrar.setAttribute('aria-label', `Borrar la ${NOMBRES[0]} ${i + 1}`);
+    return crear('li', {}, crear('img', { src: p.url, alt: '' }), crear('span', { textContent: `${deFotos ? 'Foto' : 'Página'} ${i + 1}` }),
       crear('div', {}, antes, borrar));
   });
   const n = paginas.length;
   const terminar = boton('Terminar', finalizar, 'principal');
-  pantalla(n === 1 ? 'Albarán de 1 página' : `Albarán de ${n} páginas`,
-    crear('ol', { className: 'esc-lista' }, ...fichas), boton('Añadir página', anadir), terminar);
+  pantalla(deFotos ? cuantas(n) : `Albarán de ${cuantas(n)}`,
+    crear('ol', { className: 'esc-lista' }, ...fichas), ...(n < maximo ? [boton(`Añadir ${NOMBRES[0]}`, anadir)] : []), terminar);
 }
 
 async function finalizar() {
-  const { aviso, barra } = pantalla('Creando el PDF…', crear('div', { className: 'esc-vista' }));
-  let pdf;
+  const { aviso, barra } = pantalla(deFotos ? 'Guardando…' : 'Creando el PDF…', crear('div', { className: 'esc-vista' }));
+  let pdf = null;
   try {
-    pdf = await crearPdf(paginas);
+    if (!deFotos) pdf = await crearPdf(paginas);
   } catch (e) {
     aviso.textContent = `No se ha podido crear el PDF: ${e.message}`;
     barra.append(boton('Volver', lista));
@@ -120,45 +138,56 @@ async function finalizar() {
   }
   if (!app || app.closed) return guardarAMano(pdf);
 
+  if (directo) {
+    // La app recoge todo en el momento, aunque su pestaña esté parada: esta se puede cerrar ya.
+    try { directo.entregar(pdf, paginas.map(({ blob, ancho, alto }) => ({ blob, ancho, alto }))); } catch { return guardarAMano(pdf); }
+    return despedir();
+  }
+
   aviso.textContent = 'Enviando a la aplicación…';
   // La app confirma cuando recibe el albarán. En el móvil su pestaña puede estar parada hasta que se vuelve a ella,
   // así que tardar en confirmar no es un error: el albarán ya está en camino.
   const recibido = new Promise((bien) => { acuse = () => bien(true); });
   recibido.then(() => {
     dejarDeEsperar();
-    vaciar();
-    window.close();
-    pantalla('Enviado', crear('div', { className: 'esc-texto' }, crear('p', { textContent: 'Ya puedes volver a la pestaña de la aplicación.' })));
+    despedir();
   });
   const mandar = () => entregar(pdf).catch(() => { dejarDeEsperar(); guardarAMano(pdf); });
   if (destino) mandar(); else alConectar = mandar;
   if (await Promise.race([recibido, new Promise((r) => setTimeout(r, 2500))]) || !acuse) return;
 
-  pantalla('Albarán listo', crear('div', { className: 'esc-texto' },
+  pantalla(deFotos ? 'Fotos listas' : 'Albarán listo', crear('div', { className: 'esc-texto' },
     crear('p', { className: 'esc-grande', textContent: 'Vuelve a la pestaña de la aplicación' }),
-    crear('p', { textContent: 'El albarán aparece allí al abrirla, y esta pestaña se cierra sola.' }),
-    boton('No aparece: guardar el PDF', () => guardarAMano(pdf))));
+    crear('p', { textContent: `${deFotos ? 'Las fotos aparecen' : 'El albarán aparece'} allí al abrirla, y esta pestaña se cierra sola.` }),
+    ...(pdf ? [boton('No aparece: guardar el PDF', () => guardarAMano(pdf))] : [])));
+}
+
+function despedir() {
+  vaciar();
+  window.close();
+  pantalla('Enviado', crear('div', { className: 'esc-texto' }, crear('p', { textContent: 'Ya puedes volver a la pestaña de la aplicación.' })));
 }
 
 function dejarDeEsperar() { acuse = alConectar = null; }
 
-// Salida cuando no hay app que lo reciba: guardar o compartir el PDF desde el móvil.
+// Salida cuando no hay app que lo reciba: guardar o compartir desde el móvil.
 function guardarAMano(pdf) {
   const d = new Date(), dos = (v) => String(v).padStart(2, '0');
-  const nombre = `Albaran ${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())} ${dos(d.getHours())}${dos(d.getMinutes())}.pdf`;
-  const archivo = new File([pdf], nombre, { type: 'application/pdf' });
-  const url = URL.createObjectURL(pdf);
-  const acciones = [boton('Volver', () => { URL.revokeObjectURL(url); lista(); })];
-  if (navigator.canShare?.({ files: [archivo] })) {
-    acciones.push(boton('Compartir', () => navigator.share({ files: [archivo] }).catch(() => {})));
+  const base = `${deFotos ? 'Foto' : 'Albaran'} ${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())} ${dos(d.getHours())}${dos(d.getMinutes())}`;
+  const archivos = pdf ? [new File([pdf], `${base}.pdf`, { type: 'application/pdf' })]
+    : paginas.map((p, i) => new File([p.blob], `${base} ${i + 1}.jpg`, { type: 'image/jpeg' }));
+  const urls = archivos.map((a) => URL.createObjectURL(a)), soltar = () => urls.forEach((u) => URL.revokeObjectURL(u));
+  const acciones = [boton('Volver', () => { soltar(); lista(); })];
+  if (navigator.canShare?.({ files: archivos })) {
+    acciones.push(boton('Compartir', () => navigator.share({ files: archivos }).catch(() => {})));
   }
-  acciones.push(boton('Guardar', () => crear('a', { href: url, download: nombre }).click(), 'principal'));
-  const n = paginas.length;
+  acciones.push(boton('Guardar', () => archivos.forEach((a, i) => crear('a', { href: urls[i], download: a.name }).click()), 'principal'));
+  const n = paginas.length, peso = archivos.reduce((t, a) => t + a.size, 0);
   const texto = crear('div', { className: 'esc-texto' },
-    crear('p', { textContent: `${n} ${n === 1 ? 'página' : 'páginas'}, ${Math.max(1, Math.round(pdf.size / 1024))} KB` }),
-    ...(app ? [crear('p', { textContent: 'Guarda el PDF en el móvil y súbelo desde la aplicación, en «Subir un PDF ya guardado».' })] : []),
-    boton('Empezar otro albarán', () => { URL.revokeObjectURL(url); vaciar(); anadir(); }));
-  pantalla('PDF listo', texto, ...acciones);
+    crear('p', { textContent: `${cuantas(n)}, ${Math.max(1, Math.round(peso / 1024))} KB` }),
+    ...(app ? [crear('p', { textContent: 'La aplicación no contesta. Guarda aquí el archivo y súbelo después desde ella.' })] : []),
+    boton(deFotos ? 'Empezar de nuevo' : 'Empezar otro albarán', () => { soltar(); vaciar(); anadir(); }));
+  pantalla(pdf ? 'PDF listo' : 'Fotos listas', texto, ...acciones);
 }
 
 function vaciar() {
@@ -167,11 +196,17 @@ function vaciar() {
 }
 
 async function cancelar() {
-  if (await hayConexion()) {
+  if (directo) {
+    try { directo.cancelar(); } catch { /* la app ya no está: se cierra igual */ }
+    window.close();
+  } else if (await hayConexion()) {
     enviar({ tipo: 'cancelado' });
     window.close();
   }
   pantalla('Escáner cerrado', crear('div', { className: 'esc-vista' }), boton('Abrir el escáner', anadir, 'principal'));
 }
 
-anadir();
+if (directo?.paginas?.length) {
+  paginas = directo.paginas.map(conVista);
+  lista();
+} else anadir();
