@@ -11,7 +11,7 @@ const CANAL = 'escaner-albaranes';
 const ORIGEN_GAS = /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/;
 
 const raiz = document.getElementById('escaner');
-const directo = window.ESCANER || null; // { modo, maximo, paginas, alCambiar, entregar, cancelar }
+const directo = window.ESCANER || null; // { modo, maximo, paginas, contexto, direccion, vuelve, alCambiar, entregar, cancelar }
 const opciones = directo || Object.fromEntries(new URLSearchParams(location.search));
 const deFotos = opciones.modo === 'fotos';
 const maximo = Number(opciones.maximo) || Infinity;
@@ -20,6 +20,8 @@ const cuantas = (n) => `${n} ${NOMBRES[n === 1 ? 0 : 1]}`;
 
 // ---------- Conexión con la app ----------
 const app = window.opener;
+// La pestaña de la app. Sigue siendo la misma aunque el móvil la descargue por falta de memoria y se vuelva a cargar.
+let pestana = directo && app ? app.top : null;
 let destino = null, id = null;
 let acuse = null, alConectar = null; // qué hacer cuando la app confirma y cuando se da a conocer
 
@@ -63,9 +65,11 @@ const preferencias = {};
 let paginas = [];
 const conVista = (p) => ({ ...p, url: URL.createObjectURL(p.blob) });
 
+const sueltas = () => paginas.map(({ blob, ancho, alto }) => ({ blob, ancho, alto }));
+
 /** La app guarda una copia por si el móvil cierra el navegador a mitad. Si no puede, se sigue igual. */
 function avisarCambio() {
-  try { directo?.alCambiar?.(paginas.map(({ blob, ancho, alto }) => ({ blob, ancho, alto }))); } catch (e) { console.warn(e); }
+  try { directo?.alCambiar?.(sueltas()); } catch (e) { console.warn(e); }
 }
 
 addEventListener('beforeunload', (e) => { if (paginas.length) e.preventDefault(); });
@@ -136,13 +140,14 @@ async function finalizar() {
     barra.append(boton('Volver', lista));
     return;
   }
-  if (!app || app.closed) return guardarAMano(pdf);
-
   if (directo) {
     // La app recoge todo en el momento, aunque su pestaña esté parada: esta se puede cerrar ya.
-    try { directo.entregar(pdf, paginas.map(({ blob, ancho, alto }) => ({ blob, ancho, alto }))); } catch { return guardarAMano(pdf); }
-    return despedir();
+    try {
+      if (!app.closed) { directo.entregar(pdf, sueltas()); return despedir(); }
+    } catch (e) { console.warn(e); }
+    return directo.vuelve ? esperarApp(pdf) : guardarAMano(pdf);
   }
+  if (!app || app.closed) return guardarAMano(pdf);
 
   aviso.textContent = 'Enviando a la aplicación…';
   // La app confirma cuando recibe el albarán. En el móvil su pestaña puede estar parada hasta que se vuelve a ella,
@@ -161,6 +166,38 @@ async function finalizar() {
     crear('p', { textContent: `${deFotos ? 'Las fotos aparecen' : 'El albarán aparece'} allí al abrirla, y esta pestaña se cierra sola.` }),
     ...(pdf ? [boton('No aparece: guardar el PDF', () => guardarAMano(pdf))] : [])));
 }
+
+// El móvil ha descargado la pestaña de la app. Al volver a ella se carga de nuevo, y entonces recoge lo escaneado.
+let buscando = null;
+function esperarApp(pdf) {
+  const n = paginas.length, plural = n > 1;
+  pantalla(deFotos ? 'Fotos listas' : 'Albarán listo', crear('div', { className: 'esc-texto' },
+    crear('p', { className: 'esc-grande', textContent: 'Vuelve a la pestaña de la aplicación' }),
+    crear('p', { textContent: `El móvil la ha cerrado para ahorrar memoria. Se abrirá otra vez y recogerá ${plural ? `las ${cuantas(n)}` : `la ${NOMBRES[0]}`} sola. No cierres esta pestaña.` }),
+    ...(directo.direccion ? [boton('Ya no está: abrir la aplicación', () => { pestana = window.open(directo.direccion, '_blank') || pestana; })] : []),
+    boton('Seguir escaneando', () => { dejarDeBuscar(); lista(); }),
+    boton(pdf ? 'Guardar el PDF en el móvil' : 'Guardar en el móvil', () => { dejarDeBuscar(); guardarAMano(pdf); })));
+
+  const marcos = (w) => [w, ...Array.from({ length: w.length }, (_, i) => marcos(w[i])).flat()];
+  const alContestar = (e) => {
+    if (e.origin !== origin || e.data?.canal !== CANAL) return;
+    if (e.data.tipo === 'recojo') e.source.postMessage({ canal: CANAL, tipo: 'entrega', modo: opciones.modo, contexto: directo.contexto, pdf, paginas: sueltas() }, origin);
+    if (e.data.tipo === 'recogido') { dejarDeBuscar(); despedir(); }
+  };
+  const buscar = () => {
+    // Solo le llega a una página de la misma app: las demás son de otro origen.
+    try { marcos(pestana).forEach((w) => w.postMessage({ canal: CANAL, tipo: 'pendiente', contexto: directo.contexto }, origin)); } catch { /* se está cargando */ }
+  };
+  dejarDeBuscar();
+  addEventListener('message', alContestar);
+  const reloj = setInterval(buscar, 700);
+  // Mientras tenga este bloqueo, Chrome no congela la pestaña al dejar de verla.
+  let soltarBloqueo = () => {};
+  navigator.locks?.request('escaner-esperando', { mode: 'shared' }, () => new Promise((r) => { soltarBloqueo = r; })).catch(() => {});
+  buscando = () => { clearInterval(reloj); soltarBloqueo(); removeEventListener('message', alContestar); };
+  buscar();
+}
+function dejarDeBuscar() { buscando?.(); buscando = null; }
 
 function despedir() {
   vaciar();

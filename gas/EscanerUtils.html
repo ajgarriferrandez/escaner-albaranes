@@ -20,13 +20,19 @@
  *   Escaner.preparar();                             // al cargar la página, para que después se abra al momento
  *   Escaner.configurar({ reserva: 'https://…/' });  // escáner alojado fuera, por si el de la app no se puede cargar
  *   { alCambiar: (paginas) => …, paginas }          // guardar lo escaneado a medias y seguir después donde se dejó
+ *   Escaner.alVolver((r, contexto) => …, contexto => true);
+ *     // Si al móvil le falta memoria puede descargar la app mientras se escanea. Al volver a ella se carga de nuevo, y el escáner
+ *     // le entrega aquí lo mismo que habría devuelto escanear() o fotos(). El contexto es el que se pasó al abrir: { contexto: {…} }.
+ *     // La segunda función, opcional, dice si esa entrega interesa.
+ *   Escaner.configurar({ direccion: 'https://script.google.com/…' });  // la de tu app, para que el escáner pueda volver a abrirla
  */
 const Escaner = (() => {
-  const VERSION = 'fe2a9bf8a1'; // la pone el empaquetador
+  const VERSION = 'a7d01ee5d2'; // la pone el empaquetador
   const CANAL = 'escaner-albaranes';
-  const ajustes = { funcion: 'motorEscaner', reserva: '' };
+  const ajustes = { funcion: 'motorEscaner', reserva: '', direccion: '' };
   let motor = null; // promesa con la página del escáner
   let anterior = null;
+  let conVuelta = false; // si la app sabe recoger lo escaneado después de volver a cargarse
 
   // --- El motor: se pide una vez al servidor y se guarda en el navegador ---
 
@@ -62,7 +68,7 @@ const Escaner = (() => {
     + '<body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#101214;color:#fff;font:18px system-ui,sans-serif;text-align:center"><p id="texto">Preparando la cámara…</p>';
   const propio = ({ blob, ancho, alto }) => ({ blob: new Blob([blob], { type: blob.type }), ancho, alto }); // sigue valiendo al cerrarse la otra pestaña
 
-  function abrir(modo, { maximo = 0, paginas = [], alCambiar, soloReserva = false } = {}) {
+  function abrir(modo, { maximo = 0, paginas = [], alCambiar, contexto = null, soloReserva = false } = {}) {
     if (anterior) anterior();
     const ventana = window.open('', '_blank');
     if (!ventana) return Promise.reject(new Error('El navegador no ha dejado abrir la pestaña de la cámara. Permite las ventanas emergentes.'));
@@ -97,7 +103,7 @@ const Escaner = (() => {
         if (acabado || ventana.closed) return;
         ventana.document.open();
         ventana.ESCANER = {
-          modo, maximo, paginas, entregar, cancelar: () => fin(bien, null),
+          modo, maximo, paginas, contexto, direccion: ajustes.direccion, vuelve: conVuelta, entregar, cancelar: () => fin(bien, null),
           alCambiar: alCambiar && ((hojas) => { if (!acabado) alCambiar(hojas.map(propio)); }),
         };
         ventana.document.write(texto);
@@ -142,6 +148,22 @@ const Escaner = (() => {
     return r && r.paginas;
   }
 
+  function alVolver(recoger, interesa = () => true) {
+    let recogido = false;
+    conVuelta = true;
+    addEventListener('message', async ({ origin: de, source, data: d }) => {
+      if (de !== origin || !source || !d || d.canal !== CANAL || recogido) return;
+      if (d.tipo === 'pendiente' && interesa(d.contexto)) source.postMessage({ canal: CANAL, tipo: 'recojo' }, origin);
+      if (d.tipo !== 'entrega') return;
+      recogido = true;
+      const paginas = d.paginas.map(propio), pdf = d.pdf && new Blob([d.pdf], { type: 'application/pdf' });
+      try {
+        await recoger(d.modo === 'fotos' ? paginas : { pdf, paginas, pdfBase64: await aBase64(pdf) }, d.contexto);
+        source.postMessage({ canal: CANAL, tipo: 'recogido' }, origin); // ya se puede cerrar la otra pestaña
+      } finally { recogido = false; }
+    });
+  }
+
   function aBase64(blob) {
     return new Promise((bien, mal) => {
       const l = new FileReader();
@@ -162,6 +184,6 @@ const Escaner = (() => {
     return lienzo;
   }
 
-  return { configurar: (cambios) => { Object.assign(ajustes, cambios); }, preparar, escanear, fotos, aBase64, aLienzo };
+  return { configurar: (cambios) => { Object.assign(ajustes, cambios); }, preparar, escanear, fotos, alVolver, aBase64, aLienzo };
 })();
 </script>

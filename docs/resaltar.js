@@ -3,12 +3,18 @@
 
 const PAPEL = 200; // Nivel que representa el blanco del papel en los datos preparados
 
+// Deja que el navegador atienda la pantalla entre un cálculo y otro: en un móvil lento, todo seguido parecería bloqueado.
+const respiro = () => new Promise((r) => setTimeout(r, 0));
+
 /** Analiza el documento recortado. El resultado se pasa a pintar(), que es rápido y se puede repetir. */
-export function preparar(origen) {
+export async function preparar(origen) {
   const w = origen.width, h = origen.height, n = w * h;
   const recto = enderezarRenglones(origen);
+  await respiro();
   const px = recto.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
   const { datos: f, ancho: fw, alto: fh } = estimarFondo(recto);
+  recto.width = recto.height = 0; // ya está leído: se libera su memoria
+  await respiro();
 
   // Divide cada píxel entre el color del papel en ese punto: el papel queda en 1 y las sombras desaparecen.
   const luz = new Float32Array(n);
@@ -28,11 +34,15 @@ export function preparar(origen) {
       }
     }
   }
+  await respiro();
   const suave = desenfocar(luz, w, h, Math.max(1, Math.round(Math.min(w, h) / 600)));
+  await respiro();
   const sinGrano = cajas(luz, w, h, 1);
   for (let i = 0; i < n; i++) suave[i] = sinGrano[i] * 0.4 + luz[i] * 0.6 + (luz[i] - suave[i]) * 1.1;
   const { papel, grano } = nivelPapel(luz);
+  await respiro();
   igualarTinta(suave, sinGrano, w, h, papel, grano);
+  await respiro();
   const nitida = new Uint8ClampedArray(n);
   for (let i = 0; i < n; i++) nitida[i] = suave[i] * PAPEL;
   return { w, h, color, nitida, negro: papel - 0.55, blanco: papel - Math.max(0.05, Math.min(0.1, grano * 3)) };

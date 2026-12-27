@@ -9,8 +9,9 @@ import { ampliable } from './ampliar.js';
 const LADOS = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 const COLOR = '#ffd23f';
 // Con poca memoria se pide menos vídeo. El detalle lo da la foto, que va aparte.
-const VIDEO = navigator.deviceMemory <= 4 ? [2560, 1440] : [3840, 2160];
-const LADO_MAXIMO = 3000; // píxeles: unos 250 por pulgada en un A4. Más agota la memoria de algunos móviles
+const POCA_MEMORIA = navigator.deviceMemory <= 4;
+const VIDEO = POCA_MEMORIA ? [2560, 1440] : [3840, 2160];
+const LADO_MAXIMO = POCA_MEMORIA ? 2500 : 3000; // píxeles: más de 200 por pulgada en un A4. Más agota la memoria de algunos móviles
 const LADO_SENSOR = 4000; // lo que se pide a la cámara; después se reduce, y queda más nítido
 const LADO_FOTO = 2000; // para las fotos que no son documentos
 
@@ -366,7 +367,7 @@ export function escanear(contenedor, opciones = {}) {
       decir('Recortando y resaltando el texto…');
       await new Promise((r) => setTimeout(r, 30)); // deja que se vea el aviso
       try {
-        revisar(foto, q, await enderezar(foto, q), estado);
+        await revisar(foto, q, await enderezar(foto, q), estado);
       } catch {
         seguir.disabled = false;
         decir('Con esas esquinas no se puede recortar. Muévelas un poco');
@@ -376,12 +377,14 @@ export function escanear(contenedor, opciones = {}) {
   }
 
   // ---------- Resultado ----------
-  function revisar(foto, esquinas, recorteBase, estado) {
+  async function revisar(foto, esquinas, recorteBase, estado) {
+    const mio = turno;
     let recorte = recorteBase;
     for (let i = 0; i < estado.giros; i++) recorte = girar(recorte);
     // Se prepara antes de cambiar de pantalla: si falla, se sigue en la de esquinas.
-    const datos = preparar(recorte);
+    const datos = await preparar(recorte);
     const problema = revisarCalidad(recorte);
+    if (mio !== turno) return; // entretanto se ha vuelto a la cámara
     dejarRevision();
     fase = 'final';
     if (editor) { editor.quitar(); editor = null; }
@@ -439,6 +442,8 @@ export function escanear(contenedor, opciones = {}) {
       boton('Esquinas', () => editar(foto, esquinas, true, estado)),
       boton('Girar', () => {
         estado.giros = (estado.giros + 1) % 4;
+        for (const b of barra.children) b.disabled = true;
+        decir('Girando…');
         revisar(foto, esquinas, recorteBase, estado);
       }),
       usar,
