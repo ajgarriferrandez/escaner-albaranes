@@ -66,7 +66,7 @@ async function entregar(pdf) {
 }
 
 /** Cómo ha ido este escaneo, sin nada de lo escaneado. enviado: la hora, para medir cuánto tarda en verse en la app. */
-const parte = (viva) => ({ modo: deFotos ? 'fotos' : 'documento', paginas: paginas.length, segundos: segundos(), viva, cerradaA: viva ? null : cerradaA ?? segundos(), memoria: navigator.deviceMemory || null, enviado: Date.now() });
+const parte = (viva) => ({ modo: deFotos ? 'fotos' : 'documento', paginas: paginas.length, segundos: segundos(), viva, cerradaA: viva ? null : cerradaA ?? segundos(), memoria: navigator.deviceMemory || null, videoAncho: preferencias.video?.[0] ?? null, videoAlto: preferencias.video?.[1] ?? null, sinFoto: !!preferencias.videoGrande, copiaDirecta: !!preferencias.copiaDirecta, enviado: Date.now() });
 
 // ---------- Páginas del albarán ----------
 const preferencias = {};

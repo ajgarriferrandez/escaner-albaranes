@@ -28,11 +28,13 @@
  *     // La dirección de tu app, para que el escáner la abra él mismo. Con formulario: true, la app necesita doPost(e) y pasar lo que
  *     // recibe, { entrega, modo, contexto, pdf, parte }, como tercer dato de alVolver. Es lo más seguro. Sin él, se intenta por mensajes.
  *   Escaner.configurar({ alMedir: (parte) => … });
- *     // Cómo ha ido cada escaneo, para saber cuándo y por qué el móvil cierra la app: { modo, paginas, segundos, viva, cerradaA, memoria, espera }.
+ *     // Cómo ha ido cada escaneo, para saber cuándo y por qué el móvil cierra la app: { modo, paginas, segundos, viva, cerradaA, memoria, espera, pagina,
+     // videoAncho, videoAlto, sinFoto }.
  *     // viva: si la app seguía abierta al terminar. cerradaA: en qué segundo se cerró. memoria: la del móvil, en GB. espera: segundos hasta verse en la app.
+     // pagina: de ellos, los que tarda Google en abrir la app otra vez. sinFoto: la cámara no dio la foto aparte y se usó el vídeo grande.
  */
 const Escaner = (() => {
-  const VERSION = '3b6cc2241f'; // la pone el empaquetador
+  const VERSION = '1d6ecf708b'; // la pone el empaquetador
   const CANAL = 'escaner-albaranes';
   const ajustes = { funcion: 'motorEscaner', reserva: '', direccion: '', formulario: false, alMedir: null };
   let motor = null; // promesa con la página del escáner
@@ -40,7 +42,12 @@ const Escaner = (() => {
   let conVuelta = false; // si la app sabe recoger lo escaneado después de volver a cargarse
 
   /** Se cuenta aparte, para no retrasar la entrega. */
-  const medir = (parte) => { if (parte && ajustes.alMedir) setTimeout(() => ajustes.alMedir({ ...parte, espera: Math.max(0, Math.round((Date.now() - parte.enviado) / 100) / 10) })); };
+  const ARRANQUE = Date.now(); // cuando la página de la app empieza a funcionar
+  const medir = (parte) => {
+    if (!parte || !ajustes.alMedir) return;
+    const desde = (cuando) => Math.max(0, Math.round((cuando - parte.enviado) / 100) / 10), espera = desde(Date.now());
+    setTimeout(() => ajustes.alMedir({ ...parte, espera, pagina: parte.viva ? null : desde(ARRANQUE) }));
+  };
 
   // --- El motor: se pide una vez al servidor y se guarda en el navegador ---
 

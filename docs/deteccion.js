@@ -20,6 +20,55 @@ export async function detectarRapido(imagen) {
   }
 }
 
+// Lo que mira el detector. Dándoselo ya a esta medida no tiene que reducir nada.
+const LADO_RED = 224;
+let copiado = null; // siempre la misma memoria, para no pedirla en cada fotograma
+
+/**
+ * Pone el fotograma de ahora en un canvas de 224 x 224, listo para detectarRapido, sin dibujar el vídeo.
+ * Al dibujar un vídeo en un canvas, Chrome guarda cada fotograma entero: en unos segundos son cientos de MB.
+ * Devuelve false si el navegador no sabe hacerlo; entonces hay que dibujarlo.
+ */
+export async function copiarFotograma(video, destino) {
+  if (!window.VideoFrame) return false;
+  const w = video.videoWidth, h = video.videoHeight, formato = { format: 'RGBA' };
+  const fotograma = new VideoFrame(video);
+  let salto, desde;
+  try {
+    const { width, height } = fotograma.visibleRect;
+    // Si viene girado o no sabe convertirlo a RGBA, no vale.
+    if (width !== w || height !== h || fotograma.rotation || fotograma.flip || fotograma.allocationSize(formato) !== w * h * 4) return false;
+    if (!copiado || copiado.length < w * h * 4) copiado = new Uint8Array(w * h * 4);
+    [{ stride: salto, offset: desde }] = await fotograma.copyTo(copiado, formato);
+  } finally { fotograma.close(); }
+
+  if (destino.width !== LADO_RED) destino.width = LADO_RED;
+  if (destino.height !== LADO_RED) destino.height = LADO_RED;
+  const ctx = destino.getContext('2d', { willReadFrequently: true }), salida = ctx.createImageData(LADO_RED, LADO_RED), { data } = salida;
+  // Cada punto es la media de 16 repartidos por su zona.
+  const xs = Array.from({ length: LADO_RED * 4 }, (_, i) => Math.floor(((i + 0.5) * w) / (LADO_RED * 4)) * 4);
+  for (let y = 0, d = 0; y < LADO_RED; y++) {
+    const filas = [0, 1, 2, 3].map((i) => desde + Math.floor(((y * 4 + i + 0.5) * h) / (LADO_RED * 4)) * salto);
+    for (let x = 0; x < LADO_RED * 4; x += 4, d += 4) {
+      let rojo = 0, verde = 0, azul = 0;
+      for (const fila of filas) {
+        for (let i = x; i < x + 4; i++) {
+          const p = fila + xs[i];
+          rojo += copiado[p];
+          verde += copiado[p + 1];
+          azul += copiado[p + 2];
+        }
+      }
+      data[d] = rojo >> 4;
+      data[d + 1] = verde >> 4;
+      data[d + 2] = azul >> 4;
+      data[d + 3] = 255;
+    }
+  }
+  ctx.putImageData(salida, 0, 0);
+  return true;
+}
+
 /** Detección para la foto: compara los dos detectores y elige el contorno con mejor borde. */
 export async function detectarPreciso(lienzo) {
   const k = Math.min(1, 1000 / Math.max(lienzo.width, lienzo.height));

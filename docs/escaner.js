@@ -1,16 +1,20 @@
 // Escáner de documentos con la cámara del navegador.
 // Uso: const foto = await escanear(contenedor);  → { blob, ancho, alto } o null si se cancela
 import { editarEsquinas } from './esquinas.js';
-import { detectarRapido, detectarPreciso, enderezar } from './deteccion.js';
+import { copiarFotograma, detectarRapido, detectarPreciso, enderezar } from './deteccion.js';
 import { preparar, pintar } from './resaltar.js';
 import { revisarCalidad } from './calidad.js';
 import { ampliable } from './ampliar.js';
 
 const LADOS = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'];
 const COLOR = '#ffd23f';
-// Con poca memoria se pide menos vídeo. El detalle lo da la foto, que va aparte.
+// Con poca memoria se pide menos vídeo.
 const POCA_MEMORIA = navigator.deviceMemory <= 4;
 const VIDEO = POCA_MEMORIA ? [2560, 1440] : [3840, 2160];
+// Al abrirse la cámara es cuando más móviles cierran la app que espera detrás. Si el detalle lo da la foto, que va aparte, basta con
+// este vídeo para encuadrar. No vale con la luz encendida ni en Safari, que no tiene esa foto: allí el albarán sale del vídeo.
+const VIDEO_PARA_ENCUADRAR = [1280, 720];
+const SIN_FOTO = 'escanerSinFoto'; // marca de los móviles en que la foto ha fallado: siguen siempre con el vídeo grande
 const LADO_MAXIMO = POCA_MEMORIA ? 2500 : 3000; // píxeles: más de 200 por pulgada en un A4. Más agota la memoria de algunos móviles
 const LADO_SENSOR = 4000; // lo que se pide a la cámara; después se reduce, y queda más nítido
 const LADO_FOTO = 2000; // para las fotos que no son documentos
@@ -47,6 +51,10 @@ export function escanear(contenedor, opciones = {}) {
   const $ = (s) => contenedor.querySelector(s);
   const aviso = $('.esc-aviso'), vista = $('.esc-vista'), video = $('video'), marco = $('.esc-marco');
   const hostEditor = $('.esc-editor'), error = $('.esc-error'), barra = $('.esc-barra'), controles = $('.esc-controles');
+
+  const sinFoto = () => { try { return !!localStorage.getItem(SIN_FOTO); } catch { return false; } };
+  const alcanza = () => esDocumento && POCA_MEMORIA && !!window.ImageCapture && !ajustes.torch && !preferencias.videoGrande && !sinFoto();
+  let paraEncuadrar = false; // si el vídeo de ahora solo sirve para encuadrar
 
   let flujo = null, turno = 0, fase = 'camara', editor = null, terminar;
   let alLimpiar = () => {}; // retira los gestos de ampliar
@@ -90,8 +98,10 @@ export function escanear(contenedor, opciones = {}) {
     barra.replaceChildren(boton(textoCancelar, () => salir(null)));
   }
 
-  async function abrirCamara() {
+  async function abrirCamara(motivo) {
     parar();
+    paraEncuadrar = alcanza();
+    const [anchoVideo, altoVideo] = paraEncuadrar ? VIDEO_PARA_ENCUADRAR : VIDEO;
     dejarRevision();
     fase = 'camara';
     const mio = turno;
@@ -116,7 +126,7 @@ export function escanear(contenedor, opciones = {}) {
       }
       const nuevo = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: { facingMode: { ideal: 'environment' }, width: { ideal: VIDEO[0] }, height: { ideal: VIDEO[1] } },
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: anchoVideo }, height: { ideal: altoVideo } },
       });
       if (mio !== turno) { nuevo.getTracks().forEach((t) => t.stop()); return; }
       flujo = nuevo;
@@ -128,9 +138,10 @@ export function escanear(contenedor, opciones = {}) {
     }
     if (mio !== turno) return;
     disparo.disabled = false;
+    preferencias.video = [video.videoWidth, video.videoHeight]; // para el registro de escaneos
 
     prepararControles(mio, flujo.getVideoTracks()[0], derecha);
-    if (esDocumento) vigilar(mio, disparo);
+    if (esDocumento) vigilar(mio, disparo, typeof motivo === 'string' ? motivo : '');
     else decir('Encuadra y haz la foto');
   }
 
@@ -169,7 +180,11 @@ export function escanear(contenedor, opciones = {}) {
     rango('exposureCompensation', 'Brillo');
 
     if (puede.torch) {
-      const luz = boton('Luz', () => { mover('torch', !ajustes.torch); marcar(); });
+      const luz = boton('Luz', () => {
+        if (paraEncuadrar) { ajustes.torch = true; return abrirCamara(); } // con luz, el albarán sale del vídeo: se abre el grande
+        mover('torch', !ajustes.torch);
+        marcar();
+      });
       const marcar = () => {
         luz.setAttribute('aria-pressed', String(!!ajustes.torch));
         luz.classList.toggle('principal', !!ajustes.torch);
@@ -203,19 +218,27 @@ export function escanear(contenedor, opciones = {}) {
   }
 
   // Busca el albarán en el vídeo y dibuja su contorno.
-  async function vigilar(mio, disparo) {
+  async function vigilar(mio, disparo, motivo) {
     const mini = document.createElement('canvas');
+    let directa = true; // si el navegador deja copiar el vídeo sin dibujarlo
     let suave = null, fallos = 0, quieto = 0;
-    decir('Enfoca el albarán completo');
+    decir(motivo || 'Enfoca el albarán completo');
+    if (motivo) await new Promise((r) => setTimeout(r, 2500)); // que dé tiempo a leerlo
     while (mio === turno) {
       const inicio = performance.now();
       const { videoWidth: w, videoHeight: h } = video;
       if (w && !document.hidden) {
-        const k = 640 / Math.max(w, h);
-        medir(mini, Math.round(w * k), Math.round(h * k));
-        mini.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, mini.width, mini.height);
+        const k = 640 / Math.max(w, h), ancho = Math.round(w * k), alto = Math.round(h * k);
+        directa = directa && await copiarFotograma(video, mini).catch(() => false);
+        if (mio !== turno) return;
+        preferencias.copiaDirecta = directa; // para el registro de escaneos
+        if (!directa) {
+          medir(mini, ancho, alto);
+          mini.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0, ancho, alto);
+        }
         const q = await detectarRapido(mini).catch(() => null);
         if (mio !== turno) return;
+        for (const l of q ? LADOS : []) q[l] = { x: (q[l].x * ancho) / mini.width, y: (q[l].y * alto) / mini.height };
         if (q) {
           fallos = 0;
           const salto = suave ? Math.max(...LADOS.map((l) => Math.hypot(q[l].x - suave[l].x, q[l].y - suave[l].y))) : Infinity;
@@ -227,9 +250,9 @@ export function escanear(contenedor, opciones = {}) {
           }]));
           quieto = salto < 12 ? quieto + 1 : 0;
         } else if (++fallos > 3) { suave = null; quieto = 0; }
-        pintarMarco(suave, mini.width, mini.height);
+        pintarMarco(suave, ancho, alto);
         disparo.classList.toggle('listo', quieto > 1);
-        const parte = suave ? ocupa(suave, mini.width, mini.height) : 0;
+        const parte = suave ? ocupa(suave, ancho, alto) : 0;
         decir(!suave ? 'Enfoca el albarán completo'
           : parte < 0.75 ? 'Acércate más para que se lea mejor'
             : quieto > 1 ? 'Albarán detectado. Haz la foto' : 'Mantén el móvil quieto');
@@ -281,8 +304,16 @@ export function escanear(contenedor, opciones = {}) {
     decir('Haciendo la foto. No muevas el móvil…');
     const fotograma = aLienzo(video, video.videoWidth, video.videoHeight);
     video.pause();
-    const foto = (await fotoFija(fotograma).catch(() => null)) || fotograma;
+    const fija = await fotoFija(fotograma).catch(() => null);
     if (mio !== turno) return;
+    if (!fija && paraEncuadrar) {
+      // Este móvil no da una foto mejor que el vídeo: se repite con el vídeo grande, y así en adelante.
+      soltar(fotograma);
+      preferencias.videoGrande = true;
+      try { localStorage.setItem(SIN_FOTO, '1'); } catch { /* solo hasta cerrar el escáner */ }
+      return abrirCamara('La foto no ha salido con detalle. Hazla otra vez');
+    }
+    const foto = fija || fotograma;
     parar();
     if (foto !== fotograma) soltar(fotograma);
     if (!esDocumento) return mirar(foto);
@@ -310,7 +341,7 @@ export function escanear(contenedor, opciones = {}) {
     const k = Math.min(1, LADO_MAXIMO / Math.max(mapa.width, mapa.height));
     const ancho = Math.round(mapa.width * k), alto = Math.round(mapa.height * k);
     // Solo compensa si trae bastante más detalle, y no si viene girada respecto a lo que se veía.
-    const mejora = mapa.width * mapa.height > fotograma.width * fotograma.height * 1.2;
+    const mejora = mapa.width * mapa.height > (paraEncuadrar ? VIDEO[0] * VIDEO[1] : fotograma.width * fotograma.height * 1.2);
     const mismaPosicion = ancho > alto === fotograma.width > fotograma.height;
     const lienzo = mejora && mismaPosicion ? aLienzo(mapa, ancho, alto) : null;
     mapa.close();
